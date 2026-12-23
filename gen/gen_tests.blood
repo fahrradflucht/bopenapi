@@ -186,6 +186,21 @@ test "multipart bodies are refused" {
     assert messages(made).contains("multipart/form-data")
 }
 
+test "other bodies are sent as bytes, with a content type where one is needed" {
+    let source = source_of("""
+paths:
+  /a:
+    post: { operationId: a, requestBody: { content: { application/octet-stream: {} } }, responses: { '204': { description: d } } }
+    put: { operationId: b, requestBody: { content: { text/plain: {}, text/x-markdown: {}, multipart/form-data: {} } }, responses: { '204': { description: d } } }
+    patch: { operationId: c, requestBody: { content: { 'image/*': {} } }, responses: { '204': { description: d } } }
+""")
+    assert source.contains("    @http.raw_body(body)\n    fn a(body: Vec<u8>)")
+    assert source.contains("    @http.headers(content_type: \"Content-Type\")\n    @http.raw_body(body)\n    fn b(content_type: BContentType, body: Vec<u8>)")
+    assert source.contains(".TextXMarkdown => \"text/x-markdown\"")
+    assert !source.contains("multipart")
+    assert source.contains("fn c(content_type: str, body: Vec<u8>)")
+}
+
 test "operations avoid keywords and names the derive keeps" {
     let source = source_of("paths:\n  /a:\n    get: { operationId: handle, responses: { '204': { description: d } } }\n    delete: { operationId: move, responses: { '204': { description: d } } }\n")
     assert source.contains("fn handle_op()")

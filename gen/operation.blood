@@ -268,16 +268,34 @@ priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Op
         if is_empty_body(doc, target.node) { return .None }
         if form_content(doc, target.node) is .Some(form) {
             let ty = form_body(doc, mut lo, form, target.at, "${pascal(op_name)}Request") ?? return .None
-            return .Some(RequestBody { ty, is_form: true })
+            return .Some(RequestBody { ty, format: .Form })
         }
         let names: Vec<str> = []
         if child(doc, target.node, "content") is .Some(content) { names = [e.key.clone() for e in entries(doc, content)] }
-        refuse(mut lo, target.at, "only JSON and form request bodies are supported, not ${std.text.join(names, ", ")}")
-        return .None
+        let raw_names = [n.clone() for n in names if !bare_media(n).starts_with("multipart/")]
+        if raw_names.is_empty() {
+            refuse(mut lo, target.at, "request bodies of type ${std.text.join(names, ", ")} are not supported")
+            return .None
+        }
+        return .Some(RequestBody { ty: .Bytes, format: .Raw, media: raw_media(mut lo, raw_names, op_name) })
     }
     let bare = bare_media(media.key)
     if bare.ends_with("+json") { warn(mut lo, target.at, "the body is sent as `application/json`, not `${bare}`") }
     .Some(RequestBody { ty: content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request") })
+}
+
+/// The type of the `Content-Type` argument for a body in one of the formats `names`: an enum, or a
+/// `str` when they contain a wildcard. `.None` if the default, `application/octet-stream`, is the only one.
+priv fn raw_media(mut lo: Lower, names: Vec<str>, op_name: str) -> Option<Type> {
+    if names.len() == 1 && bare_media(names[0]) == "application/octet-stream" { return .None }
+    if names.any(|n| n.contains("*")) { return .Some(.Str) }
+    let taken = new_names()
+    reserve_name(mut taken, "Unrecognized")
+    reserve_name(mut taken, "Self")
+    let variants = [Variant { name: claim_name(mut taken, pascal(name)), wire: name.clone() } for name in names]
+    let id = declare(mut lo, Hint { name: "${pascal(op_name)}ContentType" }, "The format of a body for `${op_name}`.", .Enum(variants))
+    lo.decls[id].in_param = true
+    .Some(.Named(id))
 }
 
 /// What one response carries.
@@ -380,6 +398,10 @@ priv fn lower_operation(
     let body = lower_body(doc, mut lo, op, wanted)
     let outcomes = lower_responses(doc, mut lo, op, wanted, method)
     if lo.refused > before { return .None }
+    if body is .Some(RequestBody { media: .Some(ty), .. }) {
+        let name = claim_name(mut names, "content_type")
+        params.push(Param { name, wire: "Content-Type", place: .Header, ty: ty.clone(), required: true })
+    }
     .Some(Operation {
         name: wanted.clone(), method: method.clone(), path: route_path(template, params),
         status: outcomes.status, doc: operation_doc(doc, op.node), params: ordered(params),

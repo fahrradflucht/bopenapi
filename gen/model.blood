@@ -99,9 +99,17 @@ priv struct Param {
 @derive(Eq, Show)
 priv struct ErrorCase { priv status: str, priv ty: Type }
 
-/// What an operation sends: JSON, or a form.
+@derive(Copy, Eq, Show)
+priv enum BodyFormat { Json, Form, Raw }
+
+/// What an operation sends.
 @derive(Eq, Show)
-priv struct RequestBody { priv ty: Type, priv is_form: bool = false }
+priv struct RequestBody {
+    priv ty: Type,
+    priv format: BodyFormat = .Json,
+    /// The type of the `Content-Type` argument, for raw bodies that need one.
+    priv media: Option<Type> = .None,
+}
 
 @derive(Eq, Show)
 priv struct Operation {

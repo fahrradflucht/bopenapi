@@ -71,6 +71,38 @@ Query parameters with `style: deepObject` are collected in one struct per operat
 `ListChargesQuery`. The generated types can write forms but not read them, so a server built on the
 generated router can't accept them.
 
+### Text, binary and large bodies
+
+Request bodies that are neither JSON nor a form are passed as `Vec<u8>`. Unless the only format is
+`application/octet-stream`, the operation also takes a content type:
+
+```blood
+let stored = photos.upload_photo("mia", .ImageJpeg, bytes)?
+```
+
+The whole body is held in memory, because `http.ClientBody` can't stream.
+
+Responses stop at 8 MiB: a larger one fails with `ResponseError.BodyTooLarge`, and a generated operation
+has no setting to raise that. For large downloads, build the URL with the generated `Url` and read the
+response in pieces:
+
+```blood
+fn download(url: str) needs { http.Client } fails { http.ClientError } {
+    let request = http.ClientRequest.get(url).with_timeout(.streaming())
+    let opened = http.Client.open(request)?
+    let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer { http.Client.close_body(move body) ?? () }
+    // Check `status` here: `open` also returns redirects and errors.
+    loop {
+        let chunk = http.Client.read_body(mut body, 65536)?
+        // Use `chunk.data`.
+        if chunk.done { break }
+    }
+}
+
+download("${BASE_URL}${QuotesApi.Url {}.get_quote_pdf(id)}")?
+```
+
 ### Errors
 
 Error bodies are listed in each operation's doc comment. Decode them from
@@ -80,7 +112,7 @@ Error bodies are listed in each operation's doc comment. Decode them from
 
 An operation is refused if it needs one of these. `--skip-unsupported` leaves it out with a warning.
 
-- Request bodies other than JSON and `application/x-www-form-urlencoded` (multipart, text, binary)
+- Multipart request bodies
 - Form fields whose `encoding` is neither the default nor `deepObject`
 - Two parameters in one path segment, such as `{base}...{head}`
 - Required parameters that are objects or comma-separated lists. Optional ones are dropped with a warning.

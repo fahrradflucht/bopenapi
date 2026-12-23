@@ -291,7 +291,8 @@ priv fn emit_operation(mut out: str, decls: Vec<Decl>, op: Operation) {
     emit_bindings(mut out, op.params, .Cookie, "cookies")
     let args = [param_text(decls, p) for p in op.params if p.required]
     if op.body is .Some(body) {
-        line(mut out, "    @http.${if body.is_form { "form" } else { "body" }}(${op.body_name})")
+        let attr = match body.format { .Json => "body", .Form => "form", .Raw => "raw_body" }
+        line(mut out, "    @http.${attr}(${op.body_name})")
         args.push("${op.body_name}: ${type_text(decls, body.ty)}")
     }
     for p in op.params { if !p.required { args.push(param_text(decls, p)) } }
