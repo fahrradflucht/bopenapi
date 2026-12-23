@@ -159,6 +159,7 @@ Also good to know:
 - Constraints such as `minLength` or `pattern` are not checked.
 - When decoding, an optional nullable property that is `null` looks the same as a missing one.
 - `readOnly` and `writeOnly` are ignored.
+- The body of a GET or HEAD request is ignored with a warning in OpenAPI 3.0, as the specification asks.
 - An optional request body is always sent. If all its fields are optional, pass an empty struct.
 - Type names over 100 characters lose their middle, because Blood allows 128.
 - A tag with many operations is split into `PetsApi`, `PetsApi2` and so on, because the derive can nest

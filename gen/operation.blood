@@ -390,6 +390,13 @@ priv fn ordered(params: Vec<Param>) -> Vec<Param> {
 }
 
 /// One operation, or `.None` when part of it had to be refused.
+/// Whether a `requestBody` has no meaning here. OpenAPI 3.0 says so wherever HTTP gives it none.
+/// `delete` is such a case too, but real APIs do expect a body there.
+priv fn ignores_body(doc: yaml.Doc, method: str) -> bool {
+    let root = doc.root_id() ?? return false
+    (method == "get" || method == "head") && (text_at(doc, root, "openapi") ?? "").starts_with("3.0")
+}
+
 priv fn lower_operation(
     doc: yaml.Doc, mut lo: Lower, path: str, path_item: Target, op: Target, method: str, wanted: str,
 ) -> Option<Operation> {
@@ -400,7 +407,11 @@ priv fn lower_operation(
     let names = new_names()
     let listed = collect_params(doc, mut lo, path_item, op)
     let params = lower_params(doc, mut lo, wanted, op.at, template, listed, mut names)
-    let body = lower_body(doc, mut lo, op, wanted)
+    let body: Option<RequestBody> = .None
+    if !ignores_body(doc, method) { body = lower_body(doc, mut lo, op, wanted) }
+    else if child(doc, op.node, "requestBody") is .Some(ignored) && !is_empty_body(doc, ignored) {
+        warn(mut lo, "${op.at}/requestBody", "OpenAPI 3.0 ignores the body of a ${std.text.ascii_upper_str(method)} request")
+    }
     let outcomes = lower_responses(doc, mut lo, op, wanted, method)
     if lo.refused > before { return .None }
     if body is .Some(RequestBody { media: .Some(ty), .. }) {

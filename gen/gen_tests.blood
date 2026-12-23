@@ -180,6 +180,20 @@ test "JSON is preferred over a form" {
     assert !source.contains("form_fields")
 }
 
+test "OpenAPI 3.0 ignores the body of a GET, but 3.1 allows it" {
+    let body = "requestBody: { content: { application/json: { schema: { type: object, properties: { a: { type: string } } } } } }, responses: { '204': { description: d } }"
+    let rest = "info: { title: T, version: '1' }\npaths:\n  /a:\n    get: { operationId: a, ${body} }\n    delete: { operationId: b, ${body} }\n"
+    let old = generate("t", "openapi: 3.0.3\n${rest}", Options { namespace_name: "t" })
+    assert messages(old).contains("ignores the body of a GET request")
+    let source = old.source ?? ""
+    assert source.contains("fn a()")
+    assert source.contains("fn b(body: BRequest)")
+    let empty = generate("t", "openapi: 3.0.3\n${rest}".replace("properties: { a: { type: string } }", "properties: {}"), Options { namespace_name: "t" })
+    assert messages(empty) == ""
+    let new = generate("t", "openapi: 3.1.0\n${rest}", Options { namespace_name: "t" })
+    assert (new.source ?? "").contains("fn a(body: ARequest)")
+}
+
 test "multipart bodies without known fields, and other multipart types, are refused" {
     let made = run_on("paths:\n  /a:\n    post: { requestBody: { content: { multipart/form-data: {} } }, responses: { '204': { description: d } } }\n", false)
     assert made.source.is_none()
