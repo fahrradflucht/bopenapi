@@ -15,7 +15,7 @@ priv fn body_types(body: Body) -> Vec<Type> {
         .Struct(fields) => [f.ty.clone() for f in fields]
         .Union { members, .. } => [m.ty.clone() for m in members]
         .Wrapper(inner) => [inner.clone()]
-        .Pending | .Enum(_) => []
+        .Pending | .Enum(_) | .File => []
     }
 }
 

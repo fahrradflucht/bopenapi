@@ -56,7 +56,8 @@ priv fn fixed_default(decls: Vec<Decl>, field: Field) -> str {
 }
 
 priv fn emit_struct(mut out: str, decls: Vec<Decl>, decl: Decl, fields: Vec<Field>) {
-    line(mut out, if needs_show(decl.body) { "@derive(std.Json, Eq)" } else { "@derive(std.Json, Eq, Show)" })
+    let has_files = decl.multipart.is_some()
+    line(mut out, if has_files { "@derive(Eq)" } else if needs_show(decl.body) { "@derive(std.Json, Eq)" } else { "@derive(std.Json, Eq, Show)" })
     line(mut out, "pub struct ${decl.name} {")
     for f in fields {
         doc_lines(mut out, "    ", f.doc)
@@ -65,12 +66,12 @@ priv fn emit_struct(mut out: str, decls: Vec<Decl>, decl: Decl, fields: Vec<Fiel
         else if f.nullable && decl.in_request { "Option<Option<${base}>>" }
         else { "Option<${base}>" }
         if !f.required && f.nullable && decl.in_request {
-            line(mut out, "    /// `.None` leaves the key out; `.Some(.None)` sends `null`.")
+            line(mut out, "    /// `.None` leaves the key out; `.Some(.None)` sends ${if has_files { "it empty" } else { "`null`" }}.")
         }
         let attrs: Vec<str> = []
         if f.name != f.wire { attrs.push("rename: ${quoted(f.wire)}") }
         if !f.required { attrs.push("omit_empty") }
-        if attrs.len() > 0 { line(mut out, "    @std.Json(${std.text.join(attrs, ", ")})") }
+        if attrs.len() > 0 && !has_files { line(mut out, "    @std.Json(${std.text.join(attrs, ", ")})") }
         let value = fixed_default(decls, f)
         if value.is_empty() && !f.required { value = ".None" }
         let tail = if value.is_empty() { "" } else { " = ${value}" }
@@ -243,7 +244,12 @@ priv fn emit_decl(mut out: str, decls: Vec<Decl>, decl: Decl) {
             line(mut out, "@std.Json(transparent)")
             line(mut out, "pub struct ${decl.name} { pub value: ${type_text(decls, inner)} }")
         }
+        .File => emit_file(mut out, decl.name)
         .Pending => ()
+    }
+    if decl.multipart is .Some(rules) {
+        if decl.body is .Struct(fields) { emit_multipart(mut out, decl.name, fields, rules) }
+        return ()
     }
     if needs_show(decl.body) { emit_show(mut out, decl.name) }
     if decl.form is .Some(bracketed) { emit_form(mut out, decl.name, bracketed) }
@@ -276,14 +282,18 @@ priv fn emit_bindings(mut out: str, params: Vec<Param>, place: ParamPlace, attr:
     if binds.len() > 0 { line(mut out, "    @http.${attr}(${std.text.join(binds, ", ")})") }
 }
 
+priv fn operation_doc_lines(mut out: str, pad: str, decls: Vec<Decl>, op: Operation) {
+    doc_lines(mut out, pad, op.doc)
+    if op.errors.is_empty() { return }
+    let cases = ["${e.status} `${type_text(decls, e.ty)}`" for e in op.errors]
+    if !op.doc.is_empty() { line(mut out, "${pad}///") }
+    line(mut out, "${pad}/// Error bodies: ${std.text.join(cases, ", ")}.")
+}
+
 priv fn emit_operation(mut out: str, decls: Vec<Decl>, op: Operation) {
     line(mut out, "")
-    doc_lines(mut out, "    ", op.doc)
-    if op.errors.len() > 0 {
-        let cases = ["${e.status} `${type_text(decls, e.ty)}`" for e in op.errors]
-        if !op.doc.is_empty() { line(mut out, "    ///") }
-        line(mut out, "    /// Error bodies: ${std.text.join(cases, ", ")}.")
-    }
+    if op.call.is_empty() { operation_doc_lines(mut out, "    ", decls, op) }
+    else { line(mut out, "    /// What the client method `${op.call}` sends: a finished multipart body and its `Content-Type`.") }
     line(mut out, "    @http.${op.method}(path: ${quoted(op.path)}, status: ${op.status})")
     emit_bindings(mut out, op.params, .Query, "query_params")
     for p in op.params { if p.place is .Bracketed { line(mut out, "    @http.query_struct(${p.name})") } }
@@ -291,9 +301,10 @@ priv fn emit_operation(mut out: str, decls: Vec<Decl>, op: Operation) {
     emit_bindings(mut out, op.params, .Cookie, "cookies")
     let args = [param_text(decls, p) for p in op.params if p.required]
     if op.body is .Some(body) {
-        let attr = match body.format { .Json => "body", .Form => "form", .Raw => "raw_body" }
+        let attr = match body.format { .Json => "body", .Form => "form", .Raw | .Multipart => "raw_body" }
         line(mut out, "    @http.${attr}(${op.body_name})")
-        args.push("${op.body_name}: ${type_text(decls, body.ty)}")
+        let sent = if body.format is .Multipart { Type.Bytes } else { body.ty.clone() }
+        args.push("${op.body_name}: ${type_text(decls, sent)}")
     }
     for p in op.params { if !p.required { args.push(param_text(decls, p)) } }
     let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
@@ -341,6 +352,7 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
     }
     if uses_number_param(model) { emit_number_param(mut out) }
     if model.decls.any(|d| d.used && d.form.is_some()) { out.push(FORM_SUPPORT) }
+    if model.decls.any(|d| d.used && d.multipart.is_some()) { out.push(MULTIPART_SUPPORT) }
     for decl in model.decls { if decl.used { emit_decl(mut out, model.decls, decl) } }
     for service in model.services {
         line(mut out, "")
@@ -356,6 +368,9 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
         for op in service.operations { emit_operation(mut body, model.decls, op) }
         out.push(body[1..])
         line(mut out, "}")
+        for op in service.operations {
+            if !op.call.is_empty() { emit_multipart_call(mut out, model.decls, service.name, op) }
+        }
     }
     out
 }

@@ -59,6 +59,8 @@ priv enum Body {
     Union { tag: str, members: Vec<Member> },
     /// A single value under its own name, encoded as that value.
     Wrapper { inner: Type },
+    /// A file in a multipart body.
+    File,
 }
 
 @derive(Eq, Show)
@@ -76,6 +78,8 @@ priv struct Decl {
     priv in_param: bool = false,
     /// Set when it is sent as a form or query: the properties written like `a[b]=1`.
     priv form: Option<Vec<str>> = .None,
+    /// Set when it is sent as a multipart body: how each of its fields is written.
+    priv multipart: Option<Vec<PartRule>> = .None,
     priv used: bool = false,
 }
 
@@ -100,7 +104,7 @@ priv struct Param {
 priv struct ErrorCase { priv status: str, priv ty: Type }
 
 @derive(Copy, Eq, Show)
-priv enum BodyFormat { Json, Form, Raw }
+priv enum BodyFormat { Json, Form, Raw, Multipart }
 
 /// What an operation sends.
 @derive(Eq, Show)
@@ -123,6 +127,8 @@ priv struct Operation {
     priv body_name: str,
     priv returns: Type,
     priv errors: Vec<ErrorCase>,
+    /// The client method that builds the multipart body and calls this operation.
+    priv call: str = "",
 }
 
 /// A server that only some operations use.

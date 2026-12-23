@@ -266,9 +266,14 @@ priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Op
     }
     let .Some(media) = json_content(doc, target.node) else {
         if is_empty_body(doc, target.node) { return .None }
-        if form_content(doc, target.node) is .Some(form) {
+        let multipart = multipart_content(doc, target.node)
+        if form_content(doc, target.node) is .Some(form) && !(multipart.is_some() && sends_file(doc, form)) {
             let ty = form_body(doc, mut lo, form, target.at, "${pascal(op_name)}Request") ?? return .None
             return .Some(RequestBody { ty, format: .Form })
+        }
+        if multipart is .Some(media) {
+            let ty = multipart_body(doc, mut lo, media, target.at, "${pascal(op_name)}Request") ?? return .None
+            return .Some(RequestBody { ty, format: .Multipart, media: .Some(.Str) })
         }
         let names: Vec<str> = []
         if child(doc, target.node, "content") is .Some(content) { names = [e.key.clone() for e in entries(doc, content)] }
@@ -455,6 +460,10 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut serv
             if is_keyword(wanted) || TAKEN_OPERATIONS_TEXT.contains(" ${wanted} ") { wanted = "${wanted}_op" }
             wanted = claim_name(mut op_names[at_service], wanted)
             if lower_operation(doc, mut lo, entry.key, path_item, op, method, wanted) is .Some(done) {
+                if done.body is .Some(RequestBody { format: .Multipart, .. }) {
+                    done.call = wanted.clone()
+                    done.name = claim_name(mut op_names[at_service], "${wanted}_multipart")
+                }
                 services[at_service].operations.push(done)
             }
         }

@@ -118,6 +118,27 @@ layer SlowCalls: http.Call needs { http.Client } {
 }
 ```
 
+### Multipart bodies
+
+`multipart/form-data` bodies are sent by a method on the client, which builds the body from a struct:
+
+```blood
+let logo = FilePart { name: "logo.png", data: bytes, content_type: "image/png" }
+files.create_file(CreateFileRequest { purpose: .BusinessLogo, file: logo })?
+```
+
+| Property | Sent as |
+|---|---|
+| `format: binary`, or a schema without a type | A file |
+| A list of files or values | One part per item |
+| An object | A JSON part |
+| `style: deepObject` | `home[city]`, `visits[0][day]`, as in forms |
+| `null` | An empty part. A file can only be left out |
+
+The API derive can't build such a body. So the service has an operation that takes the finished bytes,
+here `create_file_multipart`, and that is what a server built on the generated router receives. The files
+are in memory twice while sending: in your struct, and in the finished body.
+
 ### Errors
 
 Error bodies are listed in each operation's doc comment. Decode them from
@@ -127,7 +148,7 @@ Error bodies are listed in each operation's doc comment. Decode them from
 
 An operation is refused if it needs one of these. `--skip-unsupported` leaves it out with a warning.
 
-- Multipart request bodies
+- Multipart bodies other than `multipart/form-data`, or without known properties
 - Form fields whose `encoding` is neither the default nor `deepObject`
 - Two parameters in one path segment, such as `{base}...{head}`
 - Required parameters that are objects or comma-separated lists. Optional ones are dropped with a warning.

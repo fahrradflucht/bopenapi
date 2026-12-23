@@ -10,6 +10,35 @@ tags:
   - name: pets
     description: Everything about the animals.
 paths:
+  /clinics/{clinic}/records:
+    post:
+      tags: [clinics]
+      operationId: sendRecord
+      description: Sends a health record with its scans.
+      parameters:
+        - $ref: '#/components/parameters/clinic-id'
+        - { name: urgent, in: query, schema: { type: boolean } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [pet, record]
+              properties:
+                pet: { type: string }
+                kind: { type: string, enum: [x-ray, blood-test] }
+                record: { type: string, format: binary, description: The signed record. }
+                scans: { type: array, items: { type: string, format: binary } }
+                tags: { type: array, items: { type: string } }
+                visit: { type: object, properties: { day: { type: string }, floor: { type: integer } } }
+                owner: { type: object, properties: { name: { type: string } } }
+                note: { type: string, nullable: true }
+            encoding:
+              scans: { contentType: 'image/png, image/jpeg' }
+              visit: { style: deepObject, explode: true }
+      responses:
+        '200': { description: The number of the record., content: { text/plain: { schema: { type: string } } } }
   /photos/{name}:
     servers: [ { url: https://uploads.petstore.example } ]
     put:

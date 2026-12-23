@@ -157,3 +157,53 @@ test "a binary body goes out with its content type" {
         assert std.text.from_utf8(stored)? == "mia image/jpeg 3"
     } }
 }
+
+/// Answers with what it was sent.
+priv layer Clinics: ClinicsApi {
+    fn get_clinic(clinic: ClinicId, kind: Vec<str>) { () }
+    fn close_clinic(clinic: ClinicId) { () }
+    fn send_record_multipart(clinic: ClinicId, content_type: str, body: Vec<u8>, urgent: Option<bool>) -> str {
+        "${clinic} ${urgent} ${content_type}\n${std.text.from_utf8(body) ?? "not text"}"
+    }
+}
+
+test "a multipart body carries fields and files" {
+    provide { Clinics, ClinicsApi.App } { provide { http.Call.Loopback } {
+        let api = ClinicsApi.Client { base: "http://local" }
+        let record = SendRecordRequest {
+            pet: "Mia", kind: .Some(.XRay),
+            record: FilePart { name: "a\"b\r\nX: 1.txt", data: [104u8, 105u8], content_type: "text/plain" },
+            scans: .Some([FilePart { name: "1.png", data: [49u8] }, FilePart { name: "2.png", data: [] }]),
+            tags: .Some(["x", "y"]), note: .Some(.None),
+            visit: .Some(SendRecordRequestVisit { day: .Some("mon"), floor: .Some(2) }),
+            owner: .Some(SendRecordRequestOwner { name: .Some("Jo") }),
+        }
+        let sent = api.send_record(.Number(7), record, .Some(true))?
+        let pieces = sent.replace("\r\n", "\n").split("--bopenapi-part-0")
+        assert pieces[0] == "7 Option.Some { value: true } multipart/form-data; boundary=bopenapi-part-0\n"
+        let expected: Vec<str> = [
+            "name=\"pet\"\n\nMia",
+            "name=\"kind\"\n\nx-ray",
+            "name=\"record\"; filename=\"a%22b%0D%0AX: 1.txt\"\nContent-Type: text/plain\n\nhi",
+            "name=\"scans\"; filename=\"1.png\"\nContent-Type: application/octet-stream\n\n1",
+            "name=\"scans\"; filename=\"2.png\"\nContent-Type: application/octet-stream\n\n",
+            "name=\"tags\"\n\nx",
+            "name=\"tags\"\n\ny",
+            "name=\"visit[day]\"\n\nmon",
+            "name=\"visit[floor]\"\n\n2",
+            "name=\"owner\"\nContent-Type: application/json\n\n{\"name\":\"Jo\"}",
+            "name=\"note\"\n\n",
+        ]
+        for i in 0..expected.len() { assert pieces[i + 1] == "\nContent-Disposition: form-data; ${expected[i]}\n" }
+        assert pieces.len() == expected.len() + 2 && pieces[expected.len() + 1] == "--\n"
+    } }
+}
+
+test "a file that contains the boundary gets another one" {
+    let data: Vec<u8> = []
+    data.push_bytes(std.bytes.of_str("x --bopenapi-part-0 y"))
+    let form = SendRecordRequest { pet: "7", record: FilePart { name: "r", data } }
+    let (content_type, body) = form.to_multipart()
+    assert content_type == "multipart/form-data; boundary=bopenapi-part-1"
+    assert (std.text.from_utf8(body)?).contains("x --bopenapi-part-0 y\r\n--bopenapi-part-1--\r\n")
+}

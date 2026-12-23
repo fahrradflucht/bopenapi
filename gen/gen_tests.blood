@@ -180,10 +180,65 @@ test "JSON is preferred over a form" {
     assert !source.contains("form_fields")
 }
 
-test "multipart bodies are refused" {
+test "multipart bodies without known fields, and other multipart types, are refused" {
     let made = run_on("paths:\n  /a:\n    post: { requestBody: { content: { multipart/form-data: {} } }, responses: { '204': { description: d } } }\n", false)
     assert made.source.is_none()
     assert messages(made).contains("multipart/form-data")
+    let mixed = run_on("paths:\n  /a:\n    post: { requestBody: { content: { multipart/mixed: { schema: { type: object, properties: { a: { type: string } } } } } }, responses: { '204': { description: d } } }\n", false)
+    assert messages(mixed).contains("multipart/mixed")
+    let open = run_on("paths:\n  /a:\n    post: { requestBody: { content: { multipart/form-data: { schema: { type: object, additionalProperties: true } } } }, responses: { '204': { description: d } } }\n", false)
+    assert messages(open).contains("known properties")
+}
+
+test "multipart fields are files, texts or bracketed" {
+    let source = source_of("""
+components:
+  schemas:
+    FilePart: { type: string, enum: [taken] }
+paths:
+  /a:
+    post:
+      operationId: send
+      parameters: [ { name: client, in: query, schema: { type: string } } ]
+      requestBody:
+        content:
+          application/x-www-form-urlencoded: { schema: { $${ref} } }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [one, title, gone]
+              properties:
+                one: { type: string, format: binary }
+                many: { type: array, items: { type: string, format: binary } }
+                untyped: {}
+                gone: { type: string, format: binary, nullable: true }
+                title: { type: string }
+                data: { type: object, properties: { x: { type: integer } } }
+                csv: { type: string }
+            encoding:
+              one: { contentType: 'image/png, image/jpeg' }
+              csv: { contentType: text/csv }
+              data: { style: deepObject, explode: true }
+      responses: { '204': { description: d } }
+""".replace("$${ref}", "type: object, properties: { one: { type: string, format: binary } }"))
+    assert source.contains("fn send_multipart(content_type: str, body: Vec<u8>, client: Option<str>)")
+    assert source.contains("pub fn DefaultApi.Client.send(\n    api_client: DefaultApi.Client,\n    body: SendRequest,\n    client: Option<str>,\n)")
+    assert source.contains("/// Accepted formats: image/png, image/jpeg.\n    pub one: FilePart2,")
+    assert source.contains("pub many: Option<Vec<FilePart2>> = .None,")
+    assert source.contains("pub untyped: Option<FilePart2> = .None,")
+    assert source.contains("pub gone: Option<FilePart2> = .None,")
+    assert source.contains("parts.value(\"title\", std.json.encode(form.title), false, \"\")")
+    assert source.contains("parts.value(\"csv\", std.json.encode(value), false, \"text/csv\")")
+    assert source.contains("parts.value(\"data\", std.json.encode(value), true, \"\")")
+}
+
+test "a form without files stays a form" {
+    let schema = "{ schema: { type: object, properties: { a: { type: string } } } }"
+    let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { multipart/form-data: ${schema}, application/x-www-form-urlencoded: ${schema} } }, responses: { '204': { description: d } } }\n")
+    assert source.contains("@http.form(body)")
+    let only = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { multipart/form-data: ${schema} } }, responses: { '204': { description: d } } }\n")
+    assert only.contains("fn a_multipart(")
+    assert !only.contains("FilePart")
 }
 
 test "other bodies are sent as bytes, with a content type where one is needed" {

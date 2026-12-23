@@ -22,7 +22,7 @@ priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str
             return .None
         }
     }
-    let bracketed = bracketed_fields(doc, mut lo, media.node, shape, here) ?? return .None
+    let bracketed = bracketed_fields(doc, mut lo, media.node, shape, here, false) ?? return .None
     let ty = content_type(doc, mut lo, media, at, name)
     if ty is .Dict(_) {
         ty = .Named(declare(mut lo, Hint { name: name.clone() }, "The form fields to send.", .Wrapper(ty)))
@@ -40,8 +40,11 @@ priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str
 }
 
 /// The properties whose `encoding` asks for `a[b]=1`. Other encodings are refused unless they
-/// describe what happens anyway: lists repeat their key, and objects are sent as JSON text.
-priv fn bracketed_fields(doc: yaml.Doc, mut lo: Lower, media: yaml.NodeId, shape: Shape, at: str) -> Option<Vec<str>> {
+/// describe what happens anyway: lists repeat their key, and objects are sent as JSON text. Parts
+/// of a multipart body can also have a content type.
+priv fn bracketed_fields(
+    doc: yaml.Doc, mut lo: Lower, media: yaml.NodeId, shape: Shape, at: str, is_multipart: bool,
+) -> Option<Vec<str>> {
     let out: Vec<str> = []
     let .Some(encoding) = child(doc, media, "encoding") else { return .Some(out) }
     let before = lo.refused
@@ -57,6 +60,8 @@ priv fn bracketed_fields(doc: yaml.Doc, mut lo: Lower, media: yaml.NodeId, shape
         let media_type = bare_media(text_at(doc, entry.node, "contentType") ?? "")
         let fits = if has_style {
             is_plain || (kind is .List && (style.is_empty() || style == "form") && !text_is(doc, entry.node, "explode", "false"))
+        } else if is_multipart {
+            media_type.is_empty() || !(kind is .Object) || media_type == "application/json"
         } else {
             media_type.is_empty() || (is_plain && media_type == "text/plain") || (kind is .Object && media_type == "application/json")
         }

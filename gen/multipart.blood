@@ -1,0 +1,247 @@
+/// `multipart/form-data` bodies. The API derive can't build one, so the operation it sees takes the
+/// finished bytes, and a method on the client turns a struct into them.
+namespace bopenapi.gen
+
+/// How one field of a multipart body is written.
+@derive(Eq, Show)
+priv struct PartRule {
+    /// Whether it holds files.
+    priv is_file: bool = false,
+    /// Whether it is written like `a[b]=1`.
+    priv bracketed: bool = false,
+    /// The `Content-Type` of each part, unless it follows from the value.
+    priv media: str = "",
+}
+
+/// The `multipart/form-data` entry of a body, if it says what the fields are.
+priv fn multipart_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+    let .Some(content) = child(doc, node, "content") else { return .None }
+    for entry in entries(doc, content) {
+        if bare_media(entry.key) == "multipart/form-data" && has(doc, entry.node, "schema") { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+/// Whether a body sends a file, which only multipart does well.
+priv fn sends_file(doc: yaml.Doc, media: Entry) -> bool {
+    let .Some(schema) = child(doc, media.node, "schema") else { return false }
+    let shape = shape_of(doc, [Part { node: schema, at: "" }]) ?? return false
+    shape.props.any(|p| is_file(doc, p.parts) || is_file(doc, item_parts(doc, p.parts)))
+}
+
+/// Whether a multipart field is a file: `format: binary`, or a schema that doesn't give a type.
+priv fn is_file(doc: yaml.Doc, parts: Vec<Part>) -> bool {
+    if parts.is_empty() { return false }
+    let atoms = atoms_of(doc, parts) ?? return false
+    if atoms.unions.len() > 0 { return false }
+    let types = common_types(doc, atoms.own) ?? []
+    if types.any(|t| t != "string" && t != "null") { return false }
+    if atoms.own.any(|a| text_is(doc, a.node, "format", "binary")) { return true }
+    for atom in atoms.own {
+        for key in ["type", "enum", "const", "properties", "additionalProperties", "items"] {
+            if has(doc, atom.node, key) { return false }
+        }
+    }
+    true
+}
+
+/// What the items of a list must satisfy; empty if it isn't a list.
+priv fn item_parts(doc: yaml.Doc, parts: Vec<Part>) -> Vec<Part> {
+    let atoms = atoms_of(doc, parts) ?? return []
+    parts_at(doc, atoms.own, "items")
+}
+
+/// The struct for a multipart body. `.None` when it had to be refused.
+priv fn multipart_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
+    let here = under("${at}/content", media.key)
+    let .Some(schema) = child(doc, media.node, "schema") else { return .None }
+    let shape = try { shape_of(doc, [Part { node: schema, at: "${here}/schema" }])? } catch {
+        NotAnObject { reason } => {
+            refuse(mut lo, here, "a multipart body must be an object with known properties, but ${reason}")
+            return .None
+        }
+    }
+    if shape.props.is_empty() {
+        refuse(mut lo, here, "a multipart body must be an object with known properties")
+        return .None
+    }
+    let bracketed = bracketed_fields(doc, mut lo, media.node, shape, here, true) ?? return .None
+    if shape.open { warn(mut lo, here, "additional properties are dropped, because it also declares fixed ones") }
+    let id = declare(mut lo, Hint { name: name.clone() }, "The fields and files to send.", .Pending)
+    let owner = lo.decls[id].name.clone()
+    let fields = lower_fields(doc, mut lo, owner, shape)
+    let rules: Vec<PartRule> = []
+    for i in 0..fields.len() {
+        let key = fields[i].wire.clone()
+        let media_type = ""
+        if child(doc, media.node, "encoding") is .Some(encoding) && child(doc, encoding, key) is .Some(rule) {
+            media_type = text_at(doc, rule, "contentType") ?? ""
+            if has(doc, rule, "headers") { warn(mut lo, under("${here}/encoding", key), "extra headers of a part are not sent") }
+        }
+        let parts = shape.props[i].parts
+        let is_list = is_file(doc, item_parts(doc, parts))
+        if is_list || is_file(doc, parts) {
+            let file = Type.Named(file_type(mut lo))
+            fields[i].ty = if is_list { .List(Box.new(file)) } else { file }
+            if !media_type.is_empty() {
+                let about = "Accepted formats: ${first_paragraph(media_type)}."
+                fields[i].doc = if fields[i].doc.is_empty() { about } else { "${fields[i].doc}\n\n${about}" }
+            }
+            // A file can't be `null`, only left out.
+            if fields[i].nullable { fields[i].required = false }
+            fields[i].nullable = false
+            rules.push(PartRule { is_file: true })
+        } else {
+            let is_one = !media_type.contains(",") && !media_type.contains("*")
+            rules.push(PartRule { bracketed: bracketed.contains(key), media: if is_one { media_type } else { "" } })
+        }
+    }
+    lo.decls[id].body = .Struct(fields)
+    lo.decls[id].multipart = .Some(rules)
+    .Some(.Named(id))
+}
+
+/// The one type for files, registered when it is first needed.
+priv fn file_type(mut lo: Lower) -> u64 {
+    for i in 0..lo.decls.len() { if lo.decls[i].body is .File { return i } }
+    declare(mut lo, Hint { name: "FilePart" }, "A file to upload.", .File)
+}
+
+priv fn emit_file(mut out: str, name: str) {
+    line(mut out, "@derive(Eq)")
+    line(mut out, "pub struct ${name} {")
+    line(mut out, "    /// The file name to report.")
+    line(mut out, "    pub name: str,")
+    line(mut out, "    pub data: Vec<u8>,")
+    line(mut out, "    pub content_type: str = \"application/octet-stream\",")
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "priv fn MultipartWriter.file(mut w: MultipartWriter, name: str, file: ${name}) {")
+    line(mut out, "    w.part(name, .Some(file.name.clone()), file.content_type, file.data.view_of())")
+    line(mut out, "}")
+}
+
+priv fn emit_multipart(mut out: str, name: str, fields: Vec<Field>, rules: Vec<PartRule>) {
+    line(mut out, "")
+    line(mut out, "/// The finished body, and the `Content-Type` that goes with it.")
+    line(mut out, "pub fn ${name}.to_multipart(form: ${name}) -> (str, Vec<u8>) {")
+    line(mut out, "    let attempt: u64 = 0")
+    line(mut out, "    loop {")
+    line(mut out, "        let parts = MultipartWriter { boundary: \"bopenapi-part-$${attempt}\" }")
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let rule = rules[i]
+        let value = "form.${field_ident(f.name)}"
+        let pad = "        "
+        if !f.required {
+            line(mut out, "        if ${value} is .Some(value) {")
+            value = "value"
+            pad = "            "
+        }
+        if !rule.is_file {
+            line(mut out, "${pad}parts.value(${quoted(f.wire)}, std.json.encode(${value}), ${rule.bracketed}, ${quoted(rule.media)})")
+        } else {
+            let call = "parts.file(${quoted(f.wire)}, "
+            if f.ty is .List(_) { line(mut out, "${pad}for file in ${value} { ${call}file) }") }
+            else { line(mut out, "${pad}${call}${value})") }
+        }
+        if !f.required { line(mut out, "        }") }
+    }
+    line(mut out, "        if parts.finish() { return (\"multipart/form-data; boundary=$${parts.boundary}\", std.mem.take(mut parts.body)) }")
+    line(mut out, "        attempt += 1")
+    line(mut out, "    }")
+    line(mut out, "}")
+}
+
+/// The method that callers use instead of the operation the derive sees.
+priv fn emit_multipart_call(mut out: str, decls: Vec<Decl>, service: str, op: Operation) {
+    let .Some(body) = op.body else { return () }
+    let client = "client"
+    for p in op.params { if p.name == client { client = "api_client" } }
+    let args: Vec<str> = ["${client}: ${service}.Client"]
+    let sent: Vec<str> = []
+    for p in op.params {
+        if !p.required { continue }
+        if p.place is .Header && p.wire == "Content-Type" { sent.push("multipart_type"); continue }
+        args.push(param_text(decls, p))
+        sent.push(p.name.clone())
+    }
+    args.push("${op.body_name}: ${type_text(decls, body.ty)}")
+    sent.push("multipart_bytes")
+    for p in op.params { if !p.required { args.push(param_text(decls, p)); sent.push(p.name.clone()) } }
+    line(mut out, "")
+    operation_doc_lines(mut out, "", decls, op)
+    let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
+    line(mut out, "pub fn ${service}.Client.${op.call}(")
+    for arg in args { line(mut out, "    ${arg},") }
+    line(mut out, ")${returns} needs { http.Call } fails { http.ClientError } {")
+    line(mut out, "    let (multipart_type, multipart_bytes) = ${op.body_name}.to_multipart()")
+    line(mut out, "    ${client}.${op.name}(${std.text.join(sent, ", ")})?")
+    line(mut out, "}")
+}
+
+/// What [[emit_multipart]]'s output calls.
+priv const MULTIPART_SUPPORT: str = """
+
+/// Builds a `multipart/form-data` body.
+priv struct MultipartWriter { priv boundary: str, priv body: Vec<u8> = [], priv count: u64 = 0 }
+
+priv fn MultipartWriter.part(mut w: MultipartWriter, name: str, file_name: Option<str>, media: str, data: [u8]) {
+    let head = "--$${w.boundary}\\r\\nContent-Disposition: form-data; name=\\"$${header_text(name)}\\""
+    if file_name is .Some(known) { head.push("; filename=\\"$${header_text(known)}\\"") }
+    if !media.is_empty() { head.push("\\r\\nContent-Type: $${header_text(media)}") }
+    w.body.push_bytes(std.bytes.of_str("$${head}\\r\\n\\r\\n"))
+    w.body.push_bytes(data)
+    w.body.push_bytes(std.bytes.of_str("\\r\\n"))
+    w.count += 1
+}
+
+/// Adds the JSON `text` as fields. With `bracketed`, objects and lists become `a[b]` and `a[0]` at
+/// any depth. Without it, a list repeats its name and an object is sent as JSON.
+priv fn MultipartWriter.value(mut w: MultipartWriter, name: str, text: str, bracketed: bool, media: str) {
+    let tree = try { std.json.decode<std.json.Value>(text)? } catch {
+        std.json.Bad { .. } => { assert false; std.json.Value.Null }
+    }
+    if !bracketed && tree is .List(items) {
+        for i in 0..items.len() { w.field(name, items[i], false, media) }
+    } else {
+        w.field(name, tree, bracketed, media)
+    }
+}
+
+/// Adds one value. `null` is sent as an empty one.
+priv fn MultipartWriter.field(mut w: MultipartWriter, name: str, value: std.json.Value, bracketed: bool, media: str) {
+    match value {
+        .Null => w.part(name, .None, media, [])
+        .Str { value: text } => w.part(name, .None, media, std.bytes.of_str(text))
+        .Object { keys, values } if bracketed => {
+            for i in 0..keys.len() { w.field("$${name}[$${keys[i]}]", values[i], true, media) }
+        }
+        .List { items } if bracketed => {
+            for i in 0..items.len() { w.field("$${name}[$${i}]", items[i], true, media) }
+        }
+        .Object { .. } | .List { .. } => {
+            w.part(name, .None, if media.is_empty() { "application/json" } else { media }, std.bytes.of_str(std.json.encode(value)))
+        }
+        _ => w.part(name, .None, media, std.bytes.of_str(std.json.encode(value)))
+    }
+}
+
+/// Ends the body. False when the content contains the boundary, so that another one is needed.
+priv fn MultipartWriter.finish(mut w: MultipartWriter) -> bool {
+    w.body.push_bytes(std.bytes.of_str("--$${w.boundary}--\\r\\n"))
+    let mark = std.bytes.of_str("--$${w.boundary}")
+    let found: u64 = 0
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find(w.body.view_of(), at, w.body.len(), mark)
+        if at >= w.body.len() { break }
+        found += 1
+        at += mark.len()
+    }
+    found == w.count + 1
+}
+
+/// Keeps quotes and line breaks from ending a header value early, as browsers do.
+priv fn header_text(text: str) -> str { text.replace("\\"", "%22").replace("\\r", "%0D").replace("\\n", "%0A") }
+"""
