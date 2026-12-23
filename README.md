@@ -181,3 +181,7 @@ Also good to know:
 changing the output, regenerate the example:
 
     bopenapi generate --out examples/petstore/generated examples/petstore/petstore.yaml
+
+## License
+
+[BSD-2-Clause-Patent](LICENSE)
