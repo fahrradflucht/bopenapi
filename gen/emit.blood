@@ -55,9 +55,19 @@ priv fn fixed_default(decls: Vec<Decl>, field: Field) -> str {
     if field.tag is .Some(tag) && !tag.is_empty() { ".Some(${value})" } else { "" }
 }
 
+/// The derives of a struct.
+priv fn derive_line(decls: Vec<Decl>, decl: Decl) -> str {
+    let names: Vec<str> = []
+    if decl.multipart.is_none() { names.push("std.Json") }
+    if struct_layout(decls, decl).is_some() { names.push("Copy") }
+    names.push("Eq")
+    if decl.multipart.is_none() && !needs_show(decl.body) { names.push("Show") }
+    "@derive(${std.text.join(names, ", ")})"
+}
+
 priv fn emit_struct(mut out: str, decls: Vec<Decl>, decl: Decl, fields: Vec<Field>) {
     let has_files = decl.multipart.is_some()
-    line(mut out, if has_files { "@derive(Eq)" } else if needs_show(decl.body) { "@derive(std.Json, Eq)" } else { "@derive(std.Json, Eq, Show)" })
+    line(mut out, derive_line(decls, decl))
     line(mut out, "pub struct ${decl.name} {")
     for f in fields {
         doc_lines(mut out, "    ", f.doc)
@@ -147,7 +157,9 @@ priv fn emit_union_param(mut out: str, decls: Vec<Decl>, name: str, members: Vec
             fallback = if m.ty is .Named(id) { ".${m.name}(${decls[id].name}.from_wire(value))" } else { ".${m.name}(value.clone())" }
         } else {
             let ty = type_text(decls, m.ty)
-            line(mut out, "        try { return .${m.name}(std.json.decode<${ty}>(value)?) } catch { std.json.Bad { .. } => () }")
+            let known = "as_${snake(m.name)}"
+            line(mut out, "        let ${known}: Option<${ty}> = try { .Some(std.json.decode<${ty}>(value)?) } catch { std.json.Bad { .. } => .None }")
+            line(mut out, "        if ${known} is .Some(known) { return .${m.name}(known) }")
         }
     }
     line(mut out, "        ${fallback}")
@@ -184,7 +196,8 @@ priv fn emit_union(mut out: str, decls: Vec<Decl>, decl: Decl, tag: str, members
     if tag.is_empty() {
         line(mut out, "        let kind = value.kind()?")
     } else {
-        line(mut out, "        let tag = try { value.opt_str(${quoted(tag)})? ?? \"\" } catch { std.json.Bad { .. } => \"\" }")
+        line(mut out, "        // Anything but a text selects no variant.")
+        line(mut out, "        let tag = (value.opt_str(${quoted(tag)}) ?? Option<str>.None) ?? \"\"")
     }
     for m in members {
         let tests = if tag.is_empty() { "kind is .${kind_text(m.kind)}" }
@@ -240,7 +253,7 @@ priv fn emit_decl(mut out: str, decls: Vec<Decl>, decl: Decl) {
             if decl.in_param { emit_union_param(mut out, decls, decl.name, members) }
         }
         .Wrapper(inner) => {
-            line(mut out, if needs_show(decl.body) { "@derive(std.Json, Eq)" } else { "@derive(std.Json, Eq, Show)" })
+            line(mut out, derive_line(decls, decl))
             line(mut out, "@std.Json(transparent)")
             line(mut out, "pub struct ${decl.name} { pub value: ${type_text(decls, inner)} }")
         }

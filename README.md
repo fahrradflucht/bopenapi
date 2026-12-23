@@ -73,8 +73,14 @@ multipart uploads, large downloads, and error handling.
 
 ## Development
 
-Run `blood check && blood test` from the repository root. After changing the generator's
-output, regenerate the example.
+Run these from the repository root. `lint` needs the names, or it also covers the
+dependencies, which have findings of their own.
+
+```sh
+blood check && blood test && blood lint gen cli examples/petstore
+```
+
+After changing the generator's output, regenerate the example.
 
 ```sh
 bopenapi generate --out examples/petstore/generated examples/petstore/petstore.yaml

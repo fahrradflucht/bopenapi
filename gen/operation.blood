@@ -41,6 +41,7 @@ priv fn parse_path(path: str) -> PathTemplate fails { Refused } {
 }
 
 /// One member of a union that is told apart by JSON kind.
+@derive(Copy)
 priv struct Choice { priv kind: JsonKind, priv is_text_list: bool = false }
 
 /// The members of the union with this `id`, whether its body is lowered yet or not. Empty for any

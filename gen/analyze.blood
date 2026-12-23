@@ -27,6 +27,54 @@ priv fn holds_json(ty: Type) -> bool {
     }
 }
 
+/// The size and alignment of a type that copies like a number does. `.None` for any other type.
+priv fn copy_layout(decls: Vec<Decl>, ty: Type) -> Option<(u64, u64)> {
+    match ty {
+        .Bool => .Some((1, 1))
+        .I32 | .U32 => .Some((4, 4))
+        .I64 | .U64 | .F64 => .Some((8, 8))
+        .Maybe(inner) => {
+            let (size, align) = copy_layout(decls, inner.view()) ?? return .None
+            // An optional `bool` has room for `.None` in its one byte.
+            if size == 1 { .Some((1, 1)) } else { .Some((size + align, align)) }
+        }
+        .Named(id) => struct_layout(decls, decls[id])
+        _ => .None
+    }
+}
+
+/// The most bytes a struct may have to be marked `Copy`; Blood's linter draws the same line.
+priv const MAX_COPY_BYTES: u64 = 64
+
+priv fn struct_layout(decls: Vec<Decl>, decl: Decl) -> Option<(u64, u64)> {
+    let types: Vec<Type> = match decl.body {
+        .Struct(fields) => {
+            if fields.any(|f| f.boxed) { return .None }
+            [field_type(decl, f) for f in fields]
+        }
+        .Wrapper(inner) => [inner.clone()]
+        _ => return .None
+    }
+    let size: u64 = 0
+    let align: u64 = 1
+    for ty in types {
+        let (its_size, its_align) = copy_layout(decls, ty) ?? return .None
+        size += its_size
+        align = std.num.max(align, its_align)
+    }
+    // Fields are stored by falling alignment, so only the end is padded.
+    size = (size + align - 1) / align * align
+    if size > MAX_COPY_BYTES { .None } else { .Some((size, align)) }
+}
+
+/// The type of a struct field, options included.
+priv fn field_type(decl: Decl, f: Field) -> Type {
+    let ty = f.ty.clone()
+    if f.nullable && (f.required || decl.in_request) { ty = .Maybe(Box.new(ty)) }
+    if !f.required { ty = .Maybe(Box.new(ty)) }
+    ty
+}
+
 /// Whether `Show` has to be written by hand, because `std.json.Value` has none to derive from.
 priv fn needs_show(body: Body) -> bool {
     if body is .Union { .. } { return true }
@@ -83,6 +131,7 @@ priv fn inline_id(ty: Type) -> Option<u64> {
     }
 }
 
+@derive(Copy)
 priv struct Visit { priv id: u64, priv slot: u64 }
 
 /// The most bytes a struct or union may take up inside another one. Nesting multiplies sizes, so

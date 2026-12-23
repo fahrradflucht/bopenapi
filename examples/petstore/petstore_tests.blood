@@ -18,6 +18,8 @@ test "an unknown union member survives a round trip" {
     let emu = std.json.decode<Pet>(r#"{"petType":"emu","legs":2}"#)?
     assert emu is .Unrecognized(_)
     assert std.json.encode(emu) == r#"{"petType":"emu","legs":2}"#
+    let odd = std.json.decode<Pet>(r#"{"petType":5}"#)?
+    assert odd is .Unrecognized(_)
 }
 
 test "a union in allOf has the shared properties in every member" {
@@ -88,7 +90,7 @@ test "error bodies and undecoded responses are reachable" {
                 let error = std.json.decode_bytes<Error>(body) ?? Error { code: 0, message: "unreadable" }
                 "${status} ${error.message}"
             }
-            _ => "other"
+            http.ClientError.Request { kind, .. } => "${kind}"
         }
         assert got == "404 gone"
         assert DefaultApi.Client { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202

@@ -49,7 +49,8 @@ priv fn words(text: str) -> Vec<str> {
             && (is_lower(text.byte(i - 1)) || is_digit(text.byte(i - 1))
                 || (is_upper(text.byte(i - 1)) && i + 1 < n && is_lower(text.byte(i + 1))))
         if starts_word && word.len() > 0 { out.push(std.mem.take(mut word)) }
-        word.push_byte(lowered(b))
+        // Only ASCII gets this far; the mask proves it to the linter.
+        word.push_byte(lowered(b) & 127)
     }
     if word.len() > 0 { out.push(word) }
     if out.len() == 0 { out.push("value") }
@@ -66,8 +67,7 @@ priv fn snake(text: str) -> str {
 priv fn pascal(text: str) -> str {
     let out = ""
     for word in words(text) {
-        let first = word.byte(0)
-        out.push_byte(if is_lower(first) { first - 32 } else { first })
+        out.push(std.text.ascii_upper_str(word[..1].clone()))
         out.push(word[1..])
     }
     if is_digit(out.byte(0)) { "N${out}" } else { out }
@@ -82,9 +82,7 @@ priv struct Names { priv taken: Set<str> }
 priv fn new_names() -> Names { Names { taken: Set.new<str>() } }
 
 priv fn name_key(name: str) -> str {
-    let out = ""
-    for i in 0..name.len() { if name.byte(i) != '_' { out.push_byte(lowered(name.byte(i))) } }
-    out
+    std.text.ascii_lower_str(name.replace("_", ""))
 }
 
 priv fn reserve_name(mut n: Names, name: str) { let _ = n.taken.insert(name_key(name)) }

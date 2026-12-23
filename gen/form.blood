@@ -31,9 +31,12 @@ priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str
         refuse(mut lo, here, "a form body must be an object")
         return .None
     }
-    if lo.decls[id].form is .Some(known) && known != bracketed {
-        refuse(mut lo, here, "`${lo.decls[id].name}` is already sent as a form that is encoded differently")
-        return .None
+    if lo.decls[id].form is .Some(known) {
+        if known != bracketed {
+            refuse(mut lo, here, "`${lo.decls[id].name}` is already sent as a form that is encoded differently")
+            return .None
+        }
+        return .Some(ty)
     }
     lo.decls[id].form = .Some(bracketed)
     .Some(ty)
