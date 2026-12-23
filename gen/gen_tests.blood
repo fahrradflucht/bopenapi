@@ -64,7 +64,7 @@ test "generation is deterministic" {
 test "JSON documents work like YAML ones" {
     let text = r#"{"openapi":"3.0.0","info":{"title":"T","version":"1"},"paths":{},"components":{"schemas":{"A":{"type":"object","properties":{"b":{"type":"string"}}}}}}"#
     let made = generate("t.json", text, Options { namespace_name: "t" })
-    assert made.source is .Some(source) && source.contains("pub b: Option<str>,")
+    assert made.source is .Some(source) && source.contains("pub b: Option<str> = .None,")
 }
 
 test "other versions and broken YAML are refused" {
@@ -104,13 +104,13 @@ test "allOf parts that contradict each other are reported" {
     let made = run_on("components:\n  schemas:\n    A:\n      allOf:\n        - { type: object, properties: { x: { type: string } } }\n        - { type: object, properties: { x: { type: integer } } }\n", false)
     assert messages(made).contains("#/components/schemas/A/allOf/0/properties/x: the schemas")
     assert messages(made).contains("contradict each other (types string, integer)")
-    assert made.source is .Some(source) && source.contains("pub x: Option<std.json.Value>,")
+    assert made.source is .Some(source) && source.contains("pub x: Option<std.json.Value> = .None,")
 }
 
 test "two types that contain each other are boxed once" {
     let source = source_of("components:\n  schemas:\n    A: { type: object, properties: { b: { $$ref: '#/components/schemas/B' } } }\n    B: { type: object, properties: { a: { $$ref: '#/components/schemas/A' } } }\n")
-    assert source.contains("pub a: Option<BoxedA>,")
-    assert source.contains("pub b: Option<B>,")
+    assert source.contains("pub a: Option<BoxedA> = .None,")
+    assert source.contains("pub b: Option<B> = .None,")
 }
 
 test "a schema can't take a name the generated code needs" {
@@ -158,8 +158,8 @@ test "nesting can't multiply sizes: large types are boxed" {
         for i in 0..8u64 { body.push("        f${i}: { $$ref: '#/components/schemas/L${level - 1}' }\n") }
     }
     let source = source_of(body)
-    assert source.contains("pub f0: Option<L1>,")
-    assert source.contains("pub f0: Option<BoxedL2>,")
+    assert source.contains("pub f0: Option<L1> = .None,")
+    assert source.contains("pub f0: Option<BoxedL2> = .None,")
 }
 
 test "an empty optional form body is ignored" {
@@ -201,10 +201,10 @@ test "a property defined twice keeps what both definitions say" {
     let .Some(source) = made.source else { fail std.NotFound {} }
     assert source.contains("pub state: IssueState,")
     assert !source.contains("Draft")
-    assert source.contains("pub license: Option<IssueLicense>,")
-    assert source.contains("pub key: Option<str>,")
-    assert source.contains("pub count: Option<i64>,")
-    assert source.contains("pub tags: Option<Vec<str>>,")
+    assert source.contains("pub license: Option<IssueLicense> = .None,")
+    assert source.contains("pub key: Option<str> = .None,")
+    assert source.contains("pub count: Option<i64> = .None,")
+    assert source.contains("pub tags: Option<Vec<str>> = .None,")
 }
 
 test "the order of the definitions does not matter" {
@@ -212,8 +212,8 @@ test "the order of the definitions does not matter" {
     let wide = "{ type: object, properties: { x: { type: string, nullable: true } } }"
     let one = source_of(schemas("    A: { allOf: [ ${narrow}, ${wide} ] }\n"))
     let two = source_of(schemas("    A: { allOf: [ ${wide}, ${narrow} ] }\n"))
-    assert one.contains("pub x: Option<AX>,")
-    assert two.contains("pub x: Option<AX>,")
+    assert one.contains("pub x: Option<AX> = .None,")
+    assert two.contains("pub x: Option<AX> = .None,")
 }
 
 test "a definition that adds nothing does not hide a named type" {
@@ -224,7 +224,7 @@ test "a definition that adds nothing does not hide a named type" {
         - { type: object, properties: { owner: { $$ref: '#/components/schemas/User' } } }
         - { type: object, properties: { owner: { type: object, properties: { id: { type: number } } } } }
 """))
-    assert source.contains("pub owner: Option<User>,")
+    assert source.contains("pub owner: Option<User> = .None,")
     assert !source.contains("IssueOwner")
 }
 
@@ -236,7 +236,7 @@ test "merging recursive schemas ends" {
     D: { allOf: [ { $$ref: '#/components/schemas/D' }, { type: object, properties: { d: { type: string } } } ] }
 """))
     // `C.next` must be both an A and a B, which is what C is.
-    assert source.contains("pub next: Option<BoxedC>,")
+    assert source.contains("pub next: Option<BoxedC> = .None,")
     assert !source.contains("pub struct CNext {")
 }
 
@@ -272,7 +272,7 @@ test "members of a union use one type for a property they share" {
         - { properties: { kind: { const: a } } }
         - { properties: { kind: { const: b } } }
 """))
-    assert source.split("pub state: Option<PState>,").len() == 3
+    assert source.split("pub state: Option<PState> = .None,").len() == 3
     assert source.split("pub enum PState {").len() == 2
 }
 
@@ -288,8 +288,8 @@ test "properties next to oneOf are shared too, and rule members out" {
 """
     let source = source_of(schemas("    P:\n${body}"))
     assert source.contains("pub enum P {")
-    assert source.contains("pub x: Option<str>,")
-    assert source.contains("pub y: Option<str>,")
+    assert source.contains("pub x: Option<str> = .None,")
+    assert source.contains("pub y: Option<str> = .None,")
     assert !source.contains("pub z:")
 }
 

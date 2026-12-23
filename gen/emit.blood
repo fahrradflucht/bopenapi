@@ -72,6 +72,7 @@ priv fn emit_struct(mut out: str, decls: Vec<Decl>, decl: Decl, fields: Vec<Fiel
         if !f.required { attrs.push("omit_empty") }
         if attrs.len() > 0 { line(mut out, "    @std.Json(${std.text.join(attrs, ", ")})") }
         let value = fixed_default(decls, f)
+        if value.is_empty() && !f.required { value = ".None" }
         let tail = if value.is_empty() { "" } else { " = ${value}" }
         line(mut out, "    pub ${field_ident(f.name)}: ${ty}${tail},")
     }

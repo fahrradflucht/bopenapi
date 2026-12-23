@@ -1,7 +1,7 @@
 /// Calls the generated client against a stubbed HTTP client, so no test opens a socket.
 namespace petstore
 
-priv fn mia() -> Pet { .Cat(Cat { name: "Mia", status: .None, meta: .None, lives_left: 9 }) }
+priv fn mia() -> Pet { .Cat(Cat { name: "Mia", lives_left: 9 }) }
 
 test "a union decodes by its discriminator" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
@@ -50,9 +50,9 @@ test "query and path parameters use their wire names" {
 }
 
 test "a patch tells leaving a field alone from clearing it" {
-    assert std.json.encode(PetPatch { name: .None, breed: .None }) == "{}"
-    assert std.json.encode(PetPatch { name: .None, breed: .Some(.None) }) == r#"{"breed":null}"#
-    assert std.json.encode(PetPatch { name: .None, breed: .Some(.Some("pug")) }) == r#"{"breed":"pug"}"#
+    assert std.json.encode(PetPatch {}) == "{}"
+    assert std.json.encode(PetPatch { breed: .Some(.None) }) == r#"{"breed":null}"#
+    assert std.json.encode(PetPatch { breed: .Some(.Some("pug")) }) == r#"{"breed":"pug"}"#
 }
 
 test "a type can contain itself" {

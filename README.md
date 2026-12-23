@@ -37,7 +37,7 @@ For a bearer token, add the layer `http.Client.Bearer(token)`. Security schemes 
 
 | OpenAPI | Blood |
 |---|---|
-| Optional or nullable property | `Option<T>` |
+| Optional or nullable property | `Option<T>`; an optional one defaults to `.None`, so you can leave it out |
 | Optional *and* nullable, in a request | `Option<Option<T>>`: `.None` omits it, `.Some(.None)` sends `null` |
 | String `enum` | An enum with an `Unrecognized` variant, so new values don't break decoding |
 | `oneOf`/`anyOf` with a discriminator, a property whose `enum`/`const` values differ, or distinct JSON kinds | An enum, also with `Unrecognized` |

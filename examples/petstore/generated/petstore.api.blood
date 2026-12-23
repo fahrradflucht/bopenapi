@@ -125,9 +125,9 @@ pub struct Animal {
     @std.Json(rename: "petType")
     pub pet_type: str,
     @std.Json(omit_empty)
-    pub status: Option<Status>,
+    pub status: Option<Status> = .None,
     @std.Json(rename: "$$meta", omit_empty)
-    pub meta: Option<std.Map<str, str>>,
+    pub meta: Option<std.Map<str, str>> = .None,
 }
 
 @derive(std.Json, Eq, Show)
@@ -137,9 +137,9 @@ pub struct Cat {
     @std.Json(rename: "petType")
     pub pet_type: str = "cat",
     @std.Json(omit_empty)
-    pub status: Option<Status>,
+    pub status: Option<Status> = .None,
     @std.Json(rename: "$$meta", omit_empty)
-    pub meta: Option<std.Map<str, str>>,
+    pub meta: Option<std.Map<str, str>> = .None,
     @std.Json(rename: "livesLeft")
     pub lives_left: i64,
 }
@@ -151,13 +151,13 @@ pub struct Dog {
     @std.Json(rename: "petType")
     pub pet_type: str = "dog",
     @std.Json(omit_empty)
-    pub status: Option<Status>,
+    pub status: Option<Status> = .None,
     @std.Json(rename: "$$meta", omit_empty)
-    pub meta: Option<std.Map<str, str>>,
+    pub meta: Option<std.Map<str, str>> = .None,
     @std.Json(omit_empty)
-    pub breed: Option<str>,
+    pub breed: Option<str> = .None,
     @std.Json(omit_empty)
-    pub r#type: Option<str>,
+    pub r#type: Option<str> = .None,
 }
 
 /// Any animal in the store.
@@ -206,10 +206,10 @@ impl Show for Pet {
 @derive(std.Json, Eq, Show)
 pub struct PetPatch {
     @std.Json(omit_empty)
-    pub name: Option<str>,
+    pub name: Option<str> = .None,
     /// `.None` leaves the key out; `.Some(.None)` sends `null`.
     @std.Json(omit_empty)
-    pub breed: Option<Option<str>>,
+    pub breed: Option<Option<str>> = .None,
 }
 
 @derive(std.Json, Eq, Show)
@@ -217,7 +217,7 @@ pub struct Category {
     pub name: str,
     pub children: Vec<Category>,
     @std.Json(omit_empty)
-    pub parent: Option<BoxedCategory>,
+    pub parent: Option<BoxedCategory> = .None,
 }
 
 /// A `Category` on the heap, where it would be endless or too large inline.
