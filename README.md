@@ -185,3 +185,5 @@ changing the output, regenerate the example:
 ## License
 
 [BSD-2-Clause-Patent](LICENSE)
+
+The code that bopenapi generates is not covered by this license: use it however you like.
