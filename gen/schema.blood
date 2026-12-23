@@ -387,7 +387,7 @@ priv fn lower_members(doc: yaml.Doc, mut lo: Lower, owner: str, tag: str, candid
         }
         if member_pointer(doc, c) is .Some(pointer) { label = pascal(pointer_name(pointer)) }
         else if c.tags.len() > MAX_TAGS_IN_NAME { label = pascal(c.tags[0]) }
-        else if c.tags.len() > 0 { label = std.text.join([pascal(tag) for tag in c.tags], "Or") }
+        else if c.tags.len() > 0 { label = std.text.join([pascal(value) for value in c.tags], "Or") }
         let ty = lower_parts(doc, mut lo, c.parts, c.at, Hint {
             name: "${owner}${label}", union: owner.clone(), shared: c.shared.clone(),
         })
