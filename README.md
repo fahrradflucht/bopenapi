@@ -3,6 +3,15 @@
 Generates typed Blood API clients from OpenAPI 3.0 and 3.1 documents, in YAML or JSON. It is written
 in Blood and needs no JVM.
 
+## Install
+
+You need [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or newer. Clone this repository,
+then build the command in it and put it on your `PATH`:
+
+    blood build bopenapi.main -o bopenapi
+
+## Usage
+
     bopenapi generate --out DIR [--namespace NAME] [--skip-unsupported] SPEC
     bopenapi check    --out DIR [--namespace NAME] [--skip-unsupported] SPEC
 
@@ -15,8 +24,6 @@ document. Files that bopenapi did not generate are never overwritten.
 | 0 | Generated, or `check` found everything current |
 | 1 | `check` found a difference |
 | 2 | Bad arguments, a file problem, or a document that can't be expressed |
-
-Build it with `blood build bopenapi.main -o bopenapi`.
 
 ## Using the result
 
