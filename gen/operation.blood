@@ -1,0 +1,408 @@
+/// Turns paths and operations into services, one per tag.
+namespace bopenapi.gen
+
+priv const METHODS: [str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
+priv const MAX_PATH_PARAMS: u64 = 16
+
+/// A path split around its parameters, for example `/pets/{pet-id}` with `pet-id`.
+priv struct PathTemplate { priv literals: Vec<str>, priv params: Vec<str> }
+
+priv struct Refused { priv message: str }
+
+priv fn parse_path(path: str) -> PathTemplate fails { Refused } {
+    if !path.starts_with("/") { fail Refused { message: "the path must start with `/`" } }
+    let literals: Vec<str> = []
+    let params: Vec<str> = []
+    let start: u64 = 0
+    let open: Option<u64> = .None
+    let in_segment: u64 = 0
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' { in_segment = 0 }
+        if b == '?' || b == '#' || b == '*' || b <= ' ' {
+            fail Refused { message: "the path contains a character that routes can't express" }
+        }
+        if b == '{' {
+            literals.push(path[start..i].clone())
+            open = .Some(i)
+            in_segment += 1
+            if in_segment > 1 { fail Refused { message: "the path has two parameters in one segment" } }
+        } else if b == '}' {
+            let .Some(from) = open else { fail Refused { message: "the path has an unmatched `}`" } }
+            params.push(path[from + 1..i].clone())
+            open = .None
+            start = i + 1
+        }
+    }
+    if open.is_some() { fail Refused { message: "the path has an unmatched `{`" } }
+    if params.len() > MAX_PATH_PARAMS { fail Refused { message: "the path has more than ${MAX_PATH_PARAMS} parameters" } }
+    literals.push(path[start..].clone())
+    PathTemplate { literals, params }
+}
+
+/// The type of a parameter, or `.None` when it can't be written into a URL or header.
+priv fn param_type(mut lo: Lower, ty: Type, place: ParamPlace) -> Option<Type> {
+    match ty {
+        .Str | .Bool | .I32 | .I64 | .U32 | .U64 => .Some(ty.clone())
+        .F64 => .Some(.NumberParam)
+        .Maybe(inner) => param_type(mut lo, inner.view(), place)
+        .Named(id) => {
+            if !(lo.decls[id].body is .Enum(_)) { return .None }
+            lo.decls[id].in_param = true
+            .Some(ty.clone())
+        }
+        .List(item) => {
+            if !(place is .Query) || item.view() is .List(_) { return .None }
+            match param_type(mut lo, item.view(), place) {
+                .Some(inner) => .Some(.List(Box.new(inner)))
+                .None => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn place_named(name: str) -> Option<ParamPlace> {
+    if name == "path" { return .Some(.Path) }
+    if name == "query" { return .Some(.Query) }
+    if name == "header" { return .Some(.Header) }
+    if name == "cookie" { return .Some(.Cookie) }
+    .None
+}
+
+/// Path-level parameters, overridden by the operation's own ones.
+priv fn collect_params(
+    doc: yaml.Doc, mut lo: Lower, path_item: Target, op: Target,
+) -> Vec<Target> {
+    let out: Vec<Target> = []
+    let keys: Vec<str> = []
+    for owner in [path_item.clone(), op.clone()] {
+        let listed = list_at(doc, owner.node, "parameters")
+        for i in 0..listed.len() {
+            let at = "${owner.at}/parameters/${i}"
+            let target = try { deref(doc, listed[i], at)? } catch {
+                BadRef { message } => { refuse(mut lo, at, message); continue }
+            }
+            let key = "${text_at(doc, target.node, "in") ?? ""} ${text_at(doc, target.node, "name") ?? ""}"
+            let known: Option<u64> = .None
+            for k in 0..keys.len() { if keys[k] == key { known = .Some(k) } }
+            if known is .Some(k) { out[k] = target } else {
+                keys.push(key)
+                out.push(target)
+            }
+        }
+    }
+    out
+}
+
+priv fn ignored_header(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower == "accept" || lower == "content-type" || lower == "authorization"
+}
+
+priv fn lower_params(
+    doc: yaml.Doc, mut lo: Lower, op_name: str, at: str, template: PathTemplate, listed: Vec<Target>, mut names: Names,
+) -> Vec<Param> {
+    let out: Vec<Param> = []
+    for target in listed {
+        let node = target.node
+        let wire = text_at(doc, node, "name") ?? ""
+        let where_text = text_at(doc, node, "in") ?? ""
+        let .Some(place) = place_named(where_text) else {
+            refuse(mut lo, target.at, "a parameter can't be in `${where_text}`")
+            continue
+        }
+        if place is .Header && ignored_header(wire) { continue }
+        if place is .Path && !template.params.contains(wire) {
+            warn(mut lo, target.at, "`${wire}` is not in the path, so it is left out")
+            continue
+        }
+        let required = place is .Path || is_true(doc, node, "required")
+        let ty: Option<Type> = .None
+        let why = "it has no `schema`"
+        if child(doc, node, "schema") is .Some(schema) {
+            let hint = Hint { name: "${pascal(op_name)}${pascal(wire)}" }
+            let full = lower_type(doc, mut lo, schema, "${target.at}/schema", hint)
+            ty = param_type(mut lo, full, place)
+            why = "its type doesn't fit in a ${where_text} parameter"
+            let style = text_at(doc, node, "style") ?? ""
+            let is_list = ty is .Some(.List(_))
+            if !style.is_empty() && style != "form" && style != "simple" {
+                ty = .None
+                why = "its style `${style}` is not supported"
+            } else if is_list && text_is(doc, node, "explode", "false") {
+                ty = .None
+                why = "comma-separated lists are not supported"
+            }
+        }
+        let .Some(known) = ty else {
+            if required { refuse(mut lo, target.at, "the parameter `${wire}` is required, but ${why}") }
+            else { warn(mut lo, target.at, "the optional parameter `${wire}` is left out, because ${why}") }
+            continue
+        }
+        let wanted = snake(wire)
+        if is_keyword(wanted) { wanted = "${wanted}_param" }
+        out.push(Param { name: claim_name(mut names, wanted), wire, place, ty: known, required })
+    }
+    for wire in template.params {
+        let found = false
+        for p in out { if p.place is .Path && p.wire == wire { found = true } }
+        if !found && !declared(doc, listed, wire) { refuse(mut lo, at, "the path parameter `${wire}` is not declared") }
+    }
+    out
+}
+
+/// Whether a path parameter is declared at all; if it is, its own problem was already reported.
+priv fn declared(doc: yaml.Doc, listed: Vec<Target>, wire: str) -> bool {
+    for t in listed {
+        if text_is(doc, t.node, "in", "path") && text_is(doc, t.node, "name", wire) { return true }
+    }
+    false
+}
+
+/// The media type without its parameters, in lowercase.
+priv fn bare_media(name: str) -> str {
+    let parts = name.split(";")
+    std.text.ascii_lower_str(parts[0].trim())
+}
+
+priv fn is_json_media(name: str) -> bool {
+    let bare = bare_media(name)
+    bare == "application/json" || bare == "*/*" || bare == "application/*" || bare.ends_with("+json")
+}
+
+/// The JSON entry of `content`, plain `application/json` first.
+priv fn json_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+    let .Some(content) = child(doc, node, "content") else { return .None }
+    let best: Option<Entry> = .None
+    for entry in entries(doc, content) {
+        if bare_media(entry.key) == "application/json" { return .Some(entry.clone()) }
+        if best.is_none() && is_json_media(entry.key) { best = .Some(entry.clone()) }
+    }
+    best
+}
+
+priv fn content_type(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Type {
+    let here = under("${at}/content", media.key)
+    if child(doc, media.node, "schema") is .Some(schema) {
+        return lower_type(doc, mut lo, schema, "${here}/schema", Hint { name: name.clone() })
+    }
+    .Json
+}
+
+/// Whether a body is optional and every media type describes an object without properties.
+priv fn is_empty_body(doc: yaml.Doc, body: yaml.NodeId) -> bool {
+    let .Some(content) = child(doc, body, "content") else { return true }
+    if is_true(doc, body, "required") { return false }
+    for entry in entries(doc, content) {
+        let .Some(schema) = child(doc, entry.node, "schema") else { return false }
+        let shape = shape_of(doc, schema, "", 0) ?? return false
+        if shape.props.len() > 0 || shape.open || !types_of(doc, schema).contains("object") { return false }
+    }
+    true
+}
+
+priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Option<Type> {
+    let .Some(raw) = child(doc, op.node, "requestBody") else { return .None }
+    let at = "${op.at}/requestBody"
+    let target = try { deref(doc, raw, at)? } catch {
+        BadRef { message } => { refuse(mut lo, at, message); return .None }
+    }
+    let .Some(media) = json_content(doc, target.node) else {
+        if is_empty_body(doc, target.node) { return .None }
+        let names: Vec<str> = []
+        if child(doc, target.node, "content") is .Some(content) { names = [e.key.clone() for e in entries(doc, content)] }
+        refuse(mut lo, target.at, "only JSON request bodies are supported, not ${std.text.join(names, ", ")}")
+        return .None
+    }
+    let bare = bare_media(media.key)
+    if bare.ends_with("+json") { warn(mut lo, target.at, "the body is sent as `application/json`, not `${bare}`") }
+    .Some(content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request"))
+}
+
+/// What one response carries.
+priv fn response_type(doc: yaml.Doc, mut lo: Lower, response: Target, name: str) -> Type {
+    if json_content(doc, response.node) is .Some(media) { return content_type(doc, mut lo, media, response.at, name) }
+    let .Some(content) = child(doc, response.node, "content") else { return .Unit }
+    let listed = entries(doc, content)
+    if listed.is_empty() { return .Unit }
+    for entry in listed { if !bare_media(entry.key).starts_with("text/") { return .Bytes } }
+    .Str
+}
+
+/// Whether the API derive would read this type as something other than JSON.
+priv fn needs_wrapper(ty: Type) -> bool { ty is .Str | .Maybe(_) }
+
+priv struct Outcomes { priv status: u64, priv returns: Type, priv errors: Vec<ErrorCase> }
+
+priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, method: str) -> Outcomes {
+    let status: u64 = 0
+    let returns: Type = .Unit
+    let errors: Vec<ErrorCase> = []
+    let redirects = false
+    let base = pascal(op_name)
+    let listed: Vec<Entry> = []
+    if child(doc, op.node, "responses") is .Some(found) { listed = entries(doc, found) }
+    for entry in listed {
+        let at = under("${op.at}/responses", entry.key)
+        let target = try { deref(doc, entry.node, at)? } catch {
+            BadRef { message } => { refuse(mut lo, at, message); continue }
+        }
+        if entry.key.starts_with("3") { redirects = true }
+        if !entry.key.starts_with("2") {
+            if json_content(doc, target.node) is .Some(media) {
+                let ty = content_type(doc, mut lo, media, target.at, "${base}Error${pascal(entry.key)[1..]}")
+                errors.push(ErrorCase { status: entry.key.clone(), ty })
+            }
+            continue
+        }
+        let code = std.num.parse_u64(entry.key) ?? 200
+        let is_json = json_content(doc, target.node).is_some()
+        let ty = response_type(doc, mut lo, target, "${base}Response")
+        if is_json && needs_wrapper(ty) {
+            ty = .Named(declare(mut lo, Hint { name: "${base}Response" }, "The response of `${op_name}`.", .Wrapper(ty)))
+        }
+        if code == 204 || method == "head" { ty = .Unit }
+        if status == 0 {
+            status = code
+            returns = ty
+        } else if returns != ty {
+            warn(mut lo, at, "successful responses differ, so the operation returns the undecoded response")
+            returns = .Raw
+        }
+    }
+    if status == 0 {
+        status = 200
+        if redirects { returns = .Raw }
+        else { warn(mut lo, op.at, "no successful response is documented, so the operation returns nothing") }
+    }
+    if method == "head" && !(returns is .Raw) { returns = .Unit }
+    Outcomes { status, returns, errors }
+}
+
+priv fn operation_doc(doc: yaml.Doc, node: yaml.NodeId) -> str {
+    let summary = first_paragraph(text_at(doc, node, "summary") ?? "")
+    let detail = first_paragraph(text_at(doc, node, "description") ?? "")
+    if summary.is_empty() || detail.starts_with(summary) { return detail }
+    if detail.is_empty() { return summary }
+    "${summary}\n${detail}"
+}
+
+/// `/pets/{pet-id}` with its parameters renamed to the Blood names in `params`.
+priv fn route_path(template: PathTemplate, params: Vec<Param>) -> str {
+    let out = template.literals[0].clone()
+    for i in 0..template.params.len() {
+        for p in params { if p.place is .Path && p.wire == template.params[i] { out.push("{${p.name}}") } }
+        out.push(template.literals[i + 1])
+    }
+    out
+}
+
+/// Path parameters first, then required ones, then optional ones.
+priv fn ordered(params: Vec<Param>) -> Vec<Param> {
+    let out: Vec<Param> = [p.clone() for p in params if p.place is .Path]
+    for p in params { if !(p.place is .Path) && p.required { out.push(p.clone()) } }
+    for p in params { if !p.required { out.push(p.clone()) } }
+    out
+}
+
+/// One operation, or `.None` when part of it had to be refused.
+priv fn lower_operation(
+    doc: yaml.Doc, mut lo: Lower, path: str, path_item: Target, op: Target, method: str, wanted: str,
+) -> Option<Operation> {
+    let before = lo.refused
+    let template = try { parse_path(path)? } catch {
+        Refused { message } => { refuse(mut lo, op.at, message); return .None }
+    }
+    let names = new_names()
+    let listed = collect_params(doc, mut lo, path_item, op)
+    let params = lower_params(doc, mut lo, wanted, op.at, template, listed, mut names)
+    let body = lower_body(doc, mut lo, op, wanted)
+    let outcomes = lower_responses(doc, mut lo, op, wanted, method)
+    if lo.refused > before { return .None }
+    .Some(Operation {
+        name: wanted.clone(), method: method.clone(), path: route_path(template, params),
+        status: outcomes.status, doc: operation_doc(doc, op.node), params: ordered(params),
+        body, body_name: claim_name(mut names, "body"), returns: outcomes.returns, errors: outcomes.errors,
+    })
+}
+
+priv fn tag_doc(doc: yaml.Doc, root: yaml.NodeId, tag: str) -> str {
+    for item in list_at(doc, root, "tags") {
+        if text_is(doc, item, "name", tag) { return summary_of(doc, item) }
+    }
+    ""
+}
+
+priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId) -> Vec<Service> {
+    let services: Vec<Service> = []
+    let op_names: Vec<Names> = []
+    let by_tag: Map<str, u64> = Map.new()
+    let .Some(paths) = child(doc, root, "paths") else { return services }
+    for entry in entries(doc, paths) {
+        let at = under("#/paths", entry.key)
+        let path_item = try { deref(doc, entry.node, at)? } catch {
+            BadRef { message } => { refuse(mut lo, at, message); continue }
+        }
+        for method in METHODS {
+            let .Some(node) = child(doc, path_item.node, method) else { continue }
+            let op = Target { node, at: "${path_item.at}/${method}" }
+            let tags = list_at(doc, node, "tags")
+            let tag = if tags.is_empty() { "default" } else { doc.as_str(tags[0]) ?? "default" }
+            if !by_tag.contains(tag) {
+                by_tag.insert(tag.clone(), services.len())
+                let name = claim_name(mut lo.names, "${pascal(tag)}Api")
+                services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [] })
+                let reserved = new_names()
+                for word in TAKEN_OPERATIONS { reserve_name(mut reserved, word) }
+                op_names.push(reserved)
+            }
+            let at_service = by_tag.lookup(tag) ?? 0
+            let wanted = snake(text_at(doc, node, "operationId") ?? "${method} ${entry.key}")
+            if is_keyword(wanted) || TAKEN_OPERATIONS_TEXT.contains(" ${wanted} ") { wanted = "${wanted}_op" }
+            wanted = claim_name(mut op_names[at_service], wanted)
+            if lower_operation(doc, mut lo, entry.key, path_item, op, method, wanted) is .Some(done) {
+                services[at_service].operations.push(done)
+            }
+        }
+    }
+    drain(doc, mut lo)
+    let out: Vec<Service> = []
+    for service in services { split_service(mut lo.names, service, mut out) }
+    out
+}
+
+/// `@derive(http.Api)` nests one expression per step while it describes a service, and the compiler
+/// refuses more than 512 levels. An operation takes three, plus one per parameter and body.
+priv const MAX_SERVICE_LEVELS: u64 = 480
+
+priv fn levels(op: Operation) -> u64 { 3 + op.params.len() + if op.body.is_some() { 1 } else { 0 } }
+
+/// Adds `service` to `out`, as `PetsApi`, `PetsApi2` and so on if it is too large for one derive.
+priv fn split_service(mut names: Names, service: Service, mut out: Vec<Service>) {
+    let part = Service { operations: [], ..service.clone() }
+    let used: u64 = 0
+    for op in service.operations {
+        if used + levels(op) > MAX_SERVICE_LEVELS {
+            out.push(part.clone())
+            part = Service { operations: [], name: claim_name(mut names, service.name), ..service.clone() }
+            used = 0
+        }
+        used += levels(op)
+        part.operations.push(op.clone())
+    }
+    if part.operations.len() > 0 { out.push(part) }
+}
+
+/// The first server's URL with default variables filled in, or empty when it is relative.
+priv fn base_url(doc: yaml.Doc, root: yaml.NodeId) -> str {
+    let servers = list_at(doc, root, "servers")
+    if servers.is_empty() { return "" }
+    let url = text_at(doc, servers[0], "url") ?? ""
+    if child(doc, servers[0], "variables") is .Some(variables) {
+        for entry in entries(doc, variables) {
+            url = url.replace("{${entry.key}}", text_at(doc, entry.node, "default") ?? "")
+        }
+    }
+    if url.starts_with("https://") || url.starts_with("http://") { url } else { "" }
+}

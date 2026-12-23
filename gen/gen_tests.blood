@@ -1,0 +1,175 @@
+/// Feeds small documents through [[generate]] and checks the source and the diagnostics.
+namespace bopenapi.gen
+
+priv const HEAD: str = "openapi: 3.1.0\ninfo: { title: T, version: '1' }\n"
+
+priv fn run_on(body: str, skip: bool) -> Generated {
+    generate("t.yaml", "${HEAD}${body}", Options { namespace_name: "t", skip_unsupported: skip })
+}
+
+/// The generated source, or the diagnostics if there is none.
+priv fn source_of(body: str) -> str {
+    let made = run_on(body, false)
+    made.source ?? std.text.join([d.render("t") for d in made.diagnostics], "\n")
+}
+
+priv fn messages(made: Generated) -> str { std.text.join([d.render("t") for d in made.diagnostics], "\n") }
+
+/// One GET operation at `path` whose fields are `op`, in flow style.
+priv fn get_op(path: str, op: str) -> str { "paths:\n  ${path}:\n    get: { ${op} }\n" }
+
+test "names split at case changes, digits and punctuation" {
+    assert snake("HTTPServer-id2") == "http_server_id2"
+    assert snake("petType") == "pet_type"
+    assert snake("$$ref") == "ref"
+    assert snake("2fa") == "n2fa"
+    assert snake("***") == "value"
+    assert pascal("in-progress") == "InProgress"
+    assert pascal("+1") == "Plus1"
+    assert pascal("-1") == "Minus1"
+}
+
+test "claimed names stay unique without regard to case or underscores" {
+    let names = new_names()
+    assert claim_name(mut names, "FooBar") == "FooBar"
+    assert claim_name(mut names, "Foobar") == "Foobar2"
+    assert claim_name(mut names, "foo_bar") == "foo_bar_3"
+}
+
+test "literals escape quotes, dollars, control bytes and keep UTF-8" {
+    assert quoted("a\"b\\c$$d\n\u{1}é") == "\"a\\\"b\\\\c$$$$d\\n\\u{01}é\""
+}
+
+test "a namespace is checked and derived from the file name" {
+    assert is_namespace("pets.v1")
+    assert !is_namespace("std.pets")
+    assert !is_namespace("pets..v1")
+    assert !is_namespace("type")
+    assert namespace_for("Pet-Store.v1.yaml") == "pet_store_v1"
+    assert namespace_for("test.json") == "test_api"
+}
+
+test "pointers undo both of their encodings" {
+    let doc = parse_document("a/b:\n  - 'x y': 1\n")?
+    let .Some(node) = node_at(doc, "#/a~1b/0/x%20y") else { fail std.NotFound {} }
+    assert doc.as_str(node) == .Some("1")
+    assert node_at(doc, "#/a~1b/7").is_none()
+}
+
+test "generation is deterministic" {
+    let body = "components:\n  schemas:\n    A: { type: object, properties: { b: { type: object, properties: { c: { type: string } } } } }\n"
+    assert source_of(body) == source_of(body)
+}
+
+test "JSON documents work like YAML ones" {
+    let text = r#"{"openapi":"3.0.0","info":{"title":"T","version":"1"},"paths":{},"components":{"schemas":{"A":{"type":"object","properties":{"b":{"type":"string"}}}}}}"#
+    let made = generate("t.json", text, Options { namespace_name: "t" })
+    assert made.source is .Some(source) && source.contains("pub b: Option<str>,")
+}
+
+test "other versions and broken YAML are refused" {
+    let old = generate("t", "swagger: '2.0'\n", Options { namespace_name: "t" })
+    assert old.source.is_none()
+    assert messages(old).contains("Swagger 2.0")
+    let broken = generate("t", "a: [1\n", Options { namespace_name: "t" })
+    assert broken.source.is_none()
+    assert messages(broken).contains("line ")
+    let twice = generate("t", "openapi: 3.0.0\nopenapi: 3.0.0\n", Options { namespace_name: "t" })
+    assert twice.source.is_none()
+}
+
+test "a broken or external reference stops generation and names its place" {
+    let missing = run_on("components:\n  schemas:\n    A: { type: object, properties: { b: { $$ref: '#/components/schemas/Gone' } } }\n", false)
+    assert missing.source.is_none()
+    assert messages(missing).contains("#/components/schemas/A/properties/b")
+    let outside = run_on("components:\n  schemas:\n    A: { $$ref: 'other.yaml#/B' }\n", false)
+    assert outside.source.is_none()
+    assert messages(outside).contains("outside this document")
+}
+
+test "reference cycles end" {
+    let loops = run_on("components:\n  schemas:\n    A: { $$ref: '#/components/schemas/B' }\n    B: { $$ref: '#/components/schemas/A' }\n", false)
+    assert messages(loops).contains("contains itself directly")
+    let list = run_on("components:\n  schemas:\n    Tree: { type: array, items: { $$ref: '#/components/schemas/Tree' } }\n", false)
+    assert messages(list).contains("contains itself directly")
+}
+
+test "3.1 null types and nullable unions become options" {
+    let source = source_of("components:\n  schemas:\n    A:\n      type: object\n      required: [b, c]\n      properties:\n        b: { type: [string, 'null'] }\n        c: { anyOf: [ { type: integer }, { type: 'null' } ] }\n")
+    assert source.contains("pub b: Option<str>,")
+    assert source.contains("pub c: Option<i64>,")
+}
+
+test "conflicting allOf parts are reported" {
+    let made = run_on("components:\n  schemas:\n    A:\n      allOf:\n        - { type: object, properties: { x: { type: string } } }\n        - { type: object, properties: { x: { type: integer } } }\n", false)
+    assert messages(made).contains("defines `x` in different ways")
+}
+
+test "two types that contain each other are boxed once" {
+    let source = source_of("components:\n  schemas:\n    A: { type: object, properties: { b: { $$ref: '#/components/schemas/B' } } }\n    B: { type: object, properties: { a: { $$ref: '#/components/schemas/A' } } }\n")
+    assert source.contains("pub a: Option<BoxedA>,")
+    assert source.contains("pub b: Option<B>,")
+}
+
+test "a schema can't take a name the generated code needs" {
+    let source = source_of("components:\n  schemas:\n    Vec: { type: object, properties: { a: { type: string } } }\n")
+    assert source.contains("pub struct Vec2 {")
+}
+
+test "unsupported operations are refused, or left out on request" {
+    let body = "${get_op("/a/{x}...{y}", "operationId: bad, responses: { '204': { description: d } }")}  /b:\n    get: { operationId: good, responses: { '204': { description: d } } }\n"
+    let strict = run_on(body, false)
+    assert strict.source.is_none()
+    assert messages(strict).contains("two parameters in one segment")
+    let loose = run_on(body, true)
+    assert loose.source is .Some(source) && source.contains("fn good()") && !source.contains("fn bad(")
+}
+
+test "an optional parameter that can't be sent is left out with a warning" {
+    let made = run_on(get_op("/a", "operationId: a, parameters: [ { name: f, in: query, style: deepObject, schema: { type: object } } ], responses: { '204': { description: d } }"), false)
+    assert made.source is .Some(source) && source.contains("fn a()")
+    assert messages(made).contains("`f` is left out")
+}
+
+test "multipart bodies are refused" {
+    let made = run_on("paths:\n  /a:\n    post: { requestBody: { content: { multipart/form-data: {} } }, responses: { '204': { description: d } } }\n", false)
+    assert made.source.is_none()
+    assert messages(made).contains("multipart/form-data")
+}
+
+test "operations avoid keywords and names the derive keeps" {
+    let source = source_of("paths:\n  /a:\n    get: { operationId: handle, responses: { '204': { description: d } } }\n    delete: { operationId: move, responses: { '204': { description: d } } }\n")
+    assert source.contains("fn handle_op()")
+    assert source.contains("fn move_op()")
+}
+
+test "matching allOf parts are not a conflict" {
+    let made = run_on("components:\n  schemas:\n    A:\n      allOf:\n        - { type: object, properties: { x: { type: object, description: one, properties: { y: { type: string } } } } }\n        - { type: object, properties: { x: { type: object, description: two, properties: { y: { type: string } } } } }\n", false)
+    assert messages(made) == ""
+}
+
+test "nesting can't multiply sizes: large types are boxed" {
+    // Each level holds the one below eight times, so level 6 would be 8^6 times the size of level 0.
+    let body = "components:\n  schemas:\n    L0: { type: object, properties: { a: { type: string } } }\n"
+    for level in 1..7u64 {
+        body.push("    L${level}:\n      type: object\n      properties:\n")
+        for i in 0..8u64 { body.push("        f${i}: { $$ref: '#/components/schemas/L${level - 1}' }\n") }
+    }
+    let source = source_of(body)
+    assert source.contains("pub f0: Option<L1>,")
+    assert source.contains("pub f0: Option<BoxedL2>,")
+}
+
+test "an empty optional form body is ignored" {
+    let source = source_of("paths:\n  /a:\n    get: { operationId: a, requestBody: { content: { application/x-www-form-urlencoded: { schema: { type: object, properties: {} } } } }, responses: { '204': { description: d } } }\n")
+    assert source.contains("fn a()")
+}
+
+test "a service too large for the derive is split by levels, not by operations" {
+    let body = "paths:\n"
+    for i in 0..170u64 { body.push("  /r${i}:\n    get: { tags: [big], operationId: 'op ${i}', responses: { '204': { description: d } } }\n") }
+    let source = source_of(body)
+    assert source.contains("pub service BigApi {")
+    assert source.contains("pub service BigApi2 {")
+    assert !source.contains("pub service BigApi3 {")
+}

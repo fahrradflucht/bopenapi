@@ -1,0 +1,164 @@
+/// Turns names from the document into Blood names, and text into Blood literals.
+namespace bopenapi.gen
+
+priv const KEYWORDS: [str; 67] = [
+    "_", "fn", "if", "is", "as", "in", "mut", "let", "for", "try", "all", "any", "dyn", "buf", "pub",
+    "priv", "enum", "test", "view", "move", "else", "loop", "self", "Self", "true", "fail", "fork",
+    "race", "simd", "from", "impl", "type", "copy", "const", "match", "recur", "while", "break",
+    "false", "scope", "quote", "where", "needs", "fails", "catch", "layer", "trait", "defer",
+    "struct", "return", "region", "assert", "extern", "bundle", "linear", "ensures", "provide",
+    "service", "default", "requires", "continue", "suspends", "errdefer", "namespace", "shareable",
+    "String", "Substring",
+]
+
+/// Names the generated code itself relies on, so no generated type may take them.
+priv const TAKEN_TYPES: [str; 14] = [
+    "Vec", "Option", "Box", "Eq", "Show", "Self", "Map", "Set", "Result", "Ordering", "Copy",
+    "NotFound", "String", "Substring",
+]
+
+/// Method names `@derive(http.Api)` keeps for itself.
+priv const TAKEN_OPERATIONS: [str; 6] = ["handle", "contract", "of", "copy", "clone", "to_owned"]
+priv const TAKEN_OPERATIONS_TEXT: str = " handle contract of copy clone to_owned "
+
+priv fn is_keyword(name: str) -> bool {
+    for word in KEYWORDS { if word == name { return true } }
+    false
+}
+
+priv fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn lowered(b: u8) -> u8 { if is_upper(b) { b + 32 } else { b } }
+
+/// Lowercase words: `HTTPServer-id2` is `http`, `server`, `id2`. `+1` and `-1` stay distinct.
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let n = text.len()
+    for i in 0..n {
+        let b = text.byte(i)
+        if !is_upper(b) && !is_lower(b) && !is_digit(b) {
+            if word.len() > 0 { out.push(std.mem.take(mut word)) }
+            if (b == '+' || (b == '-' && i == 0)) && i + 1 < n && is_digit(text.byte(i + 1)) {
+                out.push(if b == '+' { "plus" } else { "minus" })
+            }
+            continue
+        }
+        let starts_word = is_upper(b) && i > 0
+            && (is_lower(text.byte(i - 1)) || is_digit(text.byte(i - 1))
+                || (is_upper(text.byte(i - 1)) && i + 1 < n && is_lower(text.byte(i + 1))))
+        if starts_word && word.len() > 0 { out.push(std.mem.take(mut word)) }
+        word.push_byte(lowered(b))
+    }
+    if word.len() > 0 { out.push(word) }
+    if out.len() == 0 { out.push("value") }
+    out
+}
+
+/// `petType` as `pet_type`.
+priv fn snake(text: str) -> str {
+    let joined = std.text.join(words(text), "_")
+    if is_digit(joined.byte(0)) { "n${joined}" } else { joined }
+}
+
+/// `pet_type` as `PetType`.
+priv fn pascal(text: str) -> str {
+    let out = ""
+    for word in words(text) {
+        let first = word.byte(0)
+        out.push_byte(if is_lower(first) { first - 32 } else { first })
+        out.push(word[1..])
+    }
+    if is_digit(out.byte(0)) { "N${out}" } else { out }
+}
+
+/// A struct field name, written so that a keyword still parses.
+priv fn field_ident(name: str) -> str { if is_keyword(name) { "r#${name}" } else { name.clone() } }
+
+/// Hands out names that are unique without regard to case or underscores.
+priv struct Names { priv taken: Set<str> }
+
+priv fn new_names() -> Names { Names { taken: Set.new<str>() } }
+
+priv fn name_key(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() { if name.byte(i) != '_' { out.push_byte(lowered(name.byte(i))) } }
+    out
+}
+
+priv fn reserve_name(mut n: Names, name: str) { let _ = n.taken.insert(name_key(name)) }
+
+/// `wanted`, or `wanted` with the first free number after it.
+priv fn claim_name(mut n: Names, wanted: str) -> str {
+    if n.taken.insert(name_key(wanted)) { return wanted.clone() }
+    let i: u64 = 2
+    loop {
+        let candidate = "${wanted}_${i}"
+        if is_upper(wanted.byte(0)) { candidate = "${wanted}${i}" }
+        if n.taken.insert(name_key(candidate)) { return candidate }
+        i += 1
+    }
+}
+
+/// `text` as a Blood string literal.
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let hex = "0123456789abcdef"
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '$' { out.push_str("$$$$") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b < ' ' || b == 127 {
+            out.push_str("\\u{")
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+            out.push_str("}")
+        } else { out.push_byte(b) }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+/// The first paragraph of a description, on one line.
+priv fn first_paragraph(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { if out.is_empty() { continue } else { break } }
+        if !out.is_empty() { out.push_byte(' ') }
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b >= ' ' && b != 127 { out.push_byte(b) }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Whether `name` can follow `namespace`: dotted snake_case words that aren't keywords.
+pub fn is_namespace(name: str) -> bool {
+    for part in name.split(".") {
+        if part.is_empty() || !is_lower(part.byte(0)) || is_keyword(part) { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !is_lower(b) && !is_digit(b) && b != '_' { return false }
+        }
+    }
+    let root = name.split(".")[0]
+    root != "std" && root != "http"
+}
+
+/// The default namespace for a document: `pet-store.v1.yaml` gives `pet_store_v1`.
+pub fn namespace_for(file_name: str) -> str {
+    let stem = file_name
+    for ending in [".yaml", ".yml", ".json"] {
+        if file_name.ends_with(ending) { stem = file_name[0..file_name.len() - ending.len()] }
+    }
+    let name = snake(stem)
+    if is_namespace(name) { name } else { "${name}_api" }
+}

@@ -1,0 +1,63 @@
+/// The library's entry point: one document in, one Blood source file out.
+namespace bopenapi.gen
+
+pub struct Options {
+    /// The namespace of the generated file, for example `petstore`.
+    pub namespace_name: str,
+    /// Leaves out operations that can't be expressed instead of refusing the document.
+    pub skip_unsupported: bool = false,
+}
+
+/// What came out of [[generate]]. `source` is missing if any diagnostic is an error.
+pub struct Generated {
+    pub source: Option<str>,
+    pub source_sha256: str,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+priv fn failed(sha: str, message: str) -> Generated {
+    let diag = Diagnostic { severity: .Error, at: "#", message: message.clone() }
+    Generated { source: .None, source_sha256: sha.clone(), diagnostics: [diag] }
+}
+
+priv fn parse_document(text: str) -> yaml.Doc fails { yaml.Error } {
+    yaml.parse_with(text, yaml.Options {
+        max_depth: 512, max_nodes: 50_000_000, max_decoded_bytes: 1_000_000_000,
+        allow_duplicate_keys: false, ..yaml.Options.default()
+    })?
+}
+
+/// Generates Blood for the OpenAPI 3.0 or 3.1 document `text`, written in YAML or JSON.
+/// `source_name` appears in the generated header.
+pub fn generate(source_name: str, text: str, options: Options) -> Generated {
+    let sha = std.enc.hex_32(std.crypto.sha256(text))
+    let doc = try { parse_document(text)? } catch {
+        yaml.Error { line, col, msg, .. } => return failed(sha, "line ${line}, column ${col}: ${msg}")
+    }
+    let .Some(root) = doc.root_id() else { return failed(sha, "the document is empty") }
+    let version = text_at(doc, root, "openapi") ?? ""
+    if !version.starts_with("3.0") && !version.starts_with("3.1") {
+        let found = if has(doc, root, "swagger") { "Swagger 2.0" } else if version.is_empty() { "no `openapi` version" }
+        else { "OpenAPI ${version}" }
+        return failed(sha, "expected an OpenAPI 3.0 or 3.1 document, but found ${found}")
+    }
+
+    let names = new_names()
+    for word in TAKEN_TYPES { reserve_name(mut names, word) }
+    reserve_name(mut names, "NumberParam")
+    let lo = Lower { refs: Map.new(), component_names: Map.new(), names, skip_unsupported: options.skip_unsupported }
+    lower_components(doc, mut lo, root)
+    let services = lower_services(doc, mut lo, root)
+    let title = ""
+    if child(doc, root, "info") is .Some(info) { title = first_paragraph(text_at(doc, info, "title") ?? "") }
+
+    for d in lo.diags {
+        if d.severity is .Error { return Generated { source: .None, source_sha256: sha, diagnostics: lo.diags } }
+    }
+    let model = Model { title, base_url: base_url(doc, root), decls: std.mem.take(mut lo.decls), services }
+    mark_reachable(mut model)
+    set_tags(mut model)
+    box_inline_types(mut model, mut lo.names)
+    let source = emit_model(model, options.namespace_name, source_name, sha)
+    Generated { source: .Some(source), source_sha256: sha, diagnostics: std.mem.take(mut lo.diags) }
+}

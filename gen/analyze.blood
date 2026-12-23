@@ -1,0 +1,209 @@
+/// Whole-model questions: what is used, what recurses, and what a request can contain.
+namespace bopenapi.gen
+
+/// Adds the ids of every type that `ty` mentions.
+priv fn mentions(ty: Type, mut out: Vec<u64>) {
+    match ty {
+        .Named(id) => out.push(id)
+        .List(inner) | .Dict(inner) | .Maybe(inner) => mentions(inner.view(), mut out)
+        _ => ()
+    }
+}
+
+priv fn body_types(body: Body) -> Vec<Type> {
+    match body {
+        .Struct(fields) => [f.ty.clone() for f in fields]
+        .Union { members, .. } => [m.ty.clone() for m in members]
+        .Wrapper(inner) => [inner.clone()]
+        .Pending | .Enum(_) => []
+    }
+}
+
+priv fn holds_json(ty: Type) -> bool {
+    match ty {
+        .Json => true
+        .List(inner) | .Dict(inner) | .Maybe(inner) => holds_json(inner.view())
+        _ => false
+    }
+}
+
+/// Whether `Show` has to be written by hand, because `std.json.Value` has none to derive from.
+priv fn needs_show(body: Body) -> bool {
+    if body is .Union { .. } { return true }
+    for ty in body_types(body) { if holds_json(ty) { return true } }
+    false
+}
+
+/// Every type reachable from `roots`.
+priv fn reach(decls: Vec<Decl>, roots: Vec<u64>) -> Vec<bool> {
+    let seen: Vec<bool> = [false for _d in decls]
+    let work = roots.clone()
+    while work.len() > 0 {
+        let id = work.pop() ?? 0
+        if seen[id] { continue }
+        seen[id] = true
+        for ty in body_types(decls[id].body) { mentions(ty, mut work) }
+    }
+    seen
+}
+
+/// Marks types that are used, and types a request body can contain.
+priv fn mark_reachable(mut model: Model) {
+    let roots: Vec<u64> = [i for i in 0..model.decls.len() if model.decls[i].component]
+    let requests: Vec<u64> = []
+    for service in model.services {
+        for op in service.operations {
+            for p in op.params { mentions(p.ty, mut roots) }
+            for e in op.errors { mentions(e.ty, mut roots) }
+            mentions(op.returns, mut roots)
+            if op.body is .Some(ty) {
+                mentions(ty, mut roots)
+                mentions(ty, mut requests)
+            }
+        }
+    }
+    let used = reach(model.decls, roots)
+    let sent = reach(model.decls, requests)
+    for i in 0..model.decls.len() {
+        model.decls[i].used = used[i]
+        model.decls[i].in_request = sent[i]
+    }
+}
+
+/// The type stored inline at `slot` of a struct or union. Lists and maps hold theirs on the heap,
+/// so they can't make a type contain itself.
+priv fn inline_id(ty: Type) -> Option<u64> {
+    match ty {
+        .Named(id) => .Some(id)
+        .Maybe(inner) => inline_id(inner.view())
+        _ => .None
+    }
+}
+
+priv struct Visit { priv id: u64, priv slot: u64 }
+
+/// The most bytes a struct or union may take up inside another one. Nesting multiplies sizes, so
+/// without a limit some real APIs reach megabytes per value.
+priv const MAX_INLINE_BYTES: u64 = 2048
+
+/// Roughly how many bytes `ty` takes where it is stored, given the sizes of finished types.
+priv fn inline_bytes(ty: Type, sizes: Vec<u64>) -> u64 {
+    match ty {
+        .Named(id) => sizes[id]
+        .Maybe(inner) => 8 + inline_bytes(inner.view(), sizes)
+        .Dict(_) => 136
+        .Json => 56
+        .Str | .Bytes | .List(_) => 24
+        _ => 8
+    }
+}
+
+priv fn slot_boxed(body: Body, slot: u64) -> bool {
+    match body {
+        .Struct(fields) => fields[slot].boxed
+        .Union { members, .. } => members[slot].boxed
+        _ => false
+    }
+}
+
+priv fn box_slot(mut model: Model, mut names: Names, id: u64, slot: u64, target: u64) {
+    model.decls[id].body = with_boxed(model.decls[id].body, slot)
+    if model.decls[target].box_name.is_empty() {
+        model.decls[target].box_name = claim_name(mut names, "Boxed${model.decls[target].name}")
+    }
+}
+
+/// Boxes what is too big to store inline in type `id`, and returns the size that leaves.
+priv fn settle_size(mut model: Model, mut names: Names, id: u64, sizes: Vec<u64>) -> u64 {
+    let types = body_types(model.decls[id].body)
+    let is_union = model.decls[id].body is .Union { .. }
+    let can_box = !(model.decls[id].body is .Wrapper(_))
+    let total: u64 = if is_union { 56 } else { 0 }
+    for slot in 0..types.len() {
+        let bytes: u64 = 32
+        if !slot_boxed(model.decls[id].body, slot) {
+            bytes = inline_bytes(types[slot], sizes) + 8
+            if can_box && bytes > MAX_INLINE_BYTES && inline_id(types[slot]) is .Some(target) {
+                box_slot(mut model, mut names, id, slot, target)
+                bytes = 32
+            }
+        }
+        total = if is_union { std.num.max(total, bytes) } else { total + bytes }
+    }
+    total
+}
+
+/// Boxes every inline edge that closes a cycle, so that no type contains itself, and every one
+/// that leads to a large type.
+priv fn box_inline_types(mut model: Model, mut names: Names) {
+    let state: Vec<u8> = [0u8 for _d in model.decls]
+    let sizes: Vec<u64> = [0u64 for _d in model.decls]
+    for start in 0..model.decls.len() {
+        if state[start] != 0 { continue }
+        state[start] = 1
+        let stack: Vec<Visit> = [Visit { id: start, slot: 0 }]
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let id = stack[top].id
+            let slot = stack[top].slot
+            let types = body_types(model.decls[id].body)
+            if slot >= types.len() {
+                sizes[id] = settle_size(mut model, mut names, id, sizes)
+                state[id] = 2
+                stack.truncate(top)
+                continue
+            }
+            stack[top].slot = slot + 1
+            let .Some(next) = inline_id(types[slot]) else { continue }
+            if state[next] == 0 {
+                state[next] = 1
+                stack.push(Visit { id: next, slot: 0 })
+            } else if state[next] == 1 {
+                box_slot(mut model, mut names, id, slot, next)
+            }
+        }
+    }
+}
+
+/// `body` with the field or member at `slot` boxed.
+priv fn with_boxed(body: Body, slot: u64) -> Body {
+    match body {
+        .Struct(fields) => {
+            let changed = fields.clone()
+            changed[slot].boxed = true
+            .Struct(changed)
+        }
+        .Union { tag, members } => {
+            let changed = members.clone()
+            changed[slot].boxed = true
+            .Union { tag: tag.clone(), members: changed }
+        }
+        _ => body.clone()
+    }
+}
+
+/// Gives the discriminator field of each union member the one value it can have there.
+priv fn set_tags(mut model: Model) {
+    for i in 0..model.decls.len() {
+        let .Union { tag, members } = model.decls[i].body.clone() else { continue }
+        if tag.is_empty() { continue }
+        for m in members {
+            if m.tags.len() != 1 { continue }
+            let .Named(id) = m.ty else { continue }
+            model.decls[id].body = with_tag(model.decls[id].body, tag, m.tags[0])
+        }
+    }
+}
+
+/// `body` with the field called `wire` fixed to `value`.
+priv fn with_tag(body: Body, wire: str, value: str) -> Body {
+    let .Struct(fields) = body else { return body.clone() }
+    let changed = fields.clone()
+    for i in 0..changed.len() {
+        if changed[i].wire != wire { continue }
+        // Two unions that disagree leave the choice to the caller.
+        let clash = changed[i].tag is .Some(old) && old != value
+        changed[i].tag = .Some(if clash { "" } else { value.clone() })
+    }
+    .Struct(changed)
+}

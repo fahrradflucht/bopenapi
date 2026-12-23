@@ -1,0 +1,7 @@
+/// `bopenapi.gen`: reads an OpenAPI 3.0 or 3.1 document and generates Blood types and API services.
+/// No capabilities: file I/O lives in the `bopenapi` command.
+Package {
+    name: "bopenapi.gen"
+    caps: []
+    deps: [Dep { name: "yaml", source: .Blood, caps: [] }]
+}

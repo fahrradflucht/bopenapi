@@ -1,0 +1,5 @@
+/// The generated petstore client, compiled and called against a stubbed HTTP client.
+Package {
+    name: "petstore"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

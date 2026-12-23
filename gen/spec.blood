@@ -1,0 +1,137 @@
+/// Reads nodes of the parsed document. JSON is read through the same YAML parser.
+namespace bopenapi.gen
+
+priv const MAX_REF_HOPS: u64 = 32
+
+/// One `key: value` pair of a mapping.
+priv struct Entry { priv key: str, priv node: yaml.NodeId }
+
+/// Where a `$$ref` chain ended.
+priv struct Target { priv node: yaml.NodeId, priv at: str }
+
+priv fn follow_alias(doc: yaml.Doc, id: yaml.NodeId) -> yaml.NodeId { doc.resolve(id) ?? id }
+
+priv fn child(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
+    if doc.get(id, key) is .Some(found) { return .Some(follow_alias(doc, found)) }
+    .None
+}
+
+priv fn text_at(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Option<str> {
+    if child(doc, id, key) is .Some(found) { return doc.as_str(found) }
+    .None
+}
+
+priv fn has(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool { doc.get(id, key).is_some() }
+
+priv fn text_is(doc: yaml.Doc, id: yaml.NodeId, key: str, want: str) -> bool {
+    text_at(doc, id, key) is .Some(text) && text == want
+}
+
+priv fn is_true(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool { text_is(doc, id, key, "true") }
+
+priv fn is_map(doc: yaml.Doc, id: yaml.NodeId) -> bool { doc.kind(id) is .Map }
+
+/// The pairs of a mapping in document order; empty for any other node.
+priv fn entries(doc: yaml.Doc, id: yaml.NodeId) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if !is_map(doc, id) { return out }
+    let cursor = doc.first_child(id)
+    while cursor is .Some(key) {
+        let .Some(value) = doc.next_child(id, key) else { break }
+        out.push(Entry { key: doc.as_str(follow_alias(doc, key)) ?? "", node: follow_alias(doc, value) })
+        cursor = doc.next_child(id, value)
+    }
+    out
+}
+
+/// The elements of a sequence; empty for any other node.
+priv fn elements(doc: yaml.Doc, id: yaml.NodeId) -> Vec<yaml.NodeId> {
+    let out: Vec<yaml.NodeId> = []
+    if !(doc.kind(id) is .Seq) { return out }
+    let cursor = doc.first_child(id)
+    while cursor is .Some(item) {
+        out.push(follow_alias(doc, item))
+        cursor = doc.next_child(id, item)
+    }
+    out
+}
+
+priv fn list_at(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Vec<yaml.NodeId> {
+    if child(doc, id, key) is .Some(found) { return elements(doc, found) }
+    []
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Undoes the percent encoding of a URI fragment.
+priv fn percent_decoded(text: str) -> str {
+    if !text.contains("%") { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '%' && i + 2 < text.len()
+            && hex_digit(text.byte(i + 1)) is .Some(high) && hex_digit(text.byte(i + 2)) is .Some(low) {
+            out.push_byte(high * 16 + low)
+            i += 3
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    out.to_str() ?? text.clone()
+}
+
+priv fn pointer_key(segment: str) -> str { segment.replace("~1", "/").replace("~0", "~") }
+
+/// `at` extended by one key, escaped as RFC 6901 asks.
+priv fn under(at: str, key: str) -> str { "${at}/${key.replace("~", "~0").replace("/", "~1")}" }
+
+/// The node a local JSON pointer such as `#/components/schemas/Pet` names.
+priv fn node_at(doc: yaml.Doc, pointer: str) -> Option<yaml.NodeId> {
+    let .Some(root) = doc.root_id() else { return .None }
+    if pointer == "#" { return .Some(root) }
+    if !pointer.starts_with("#/") { return .None }
+    let node = root
+    let path: str = pointer[2..].clone()
+    for segment in path.split("/") {
+        let key = pointer_key(percent_decoded(segment))
+        if doc.kind(node) is .Seq {
+            let index = std.num.parse_u64(key) ?? return .None
+            let .Some(item) = doc.at(node, index) else { return .None }
+            node = follow_alias(doc, item)
+        } else {
+            let .Some(next) = child(doc, node, key) else { return .None }
+            node = next
+        }
+    }
+    .Some(node)
+}
+
+/// The last key of a pointer, unescaped: `Pet` for `#/components/schemas/Pet`.
+priv fn pointer_name(pointer: str) -> str {
+    let parts = pointer.split("/")
+    pointer_key(percent_decoded(parts[parts.len() - 1]))
+}
+
+/// Follows `$$ref`s from `node` to a node without one. The failure says why that is impossible.
+priv fn deref(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Target fails { BadRef } {
+    let here = Target { node, at: at.clone() }
+    for _hop in 0..MAX_REF_HOPS {
+        let .Some(pointer) = text_at(doc, here.node, "$$ref") else { return here }
+        if !pointer.starts_with("#") {
+            fail BadRef { message: "`${pointer}` points outside this document; bundle the files into one first" }
+        }
+        let .Some(next) = node_at(doc, pointer) else {
+            fail BadRef { message: "`${pointer}` does not exist in this document" }
+        }
+        here = Target { node: next, at: pointer }
+    }
+    fail BadRef { message: "the reference never reaches a definition" }
+}
+
+priv struct BadRef { priv message: str }

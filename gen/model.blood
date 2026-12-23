@@ -1,0 +1,124 @@
+/// What the generator knows about an API once every reference is resolved.
+namespace bopenapi.gen
+
+/// A Blood type. `Named` indexes [[Model]]`.decls`.
+@derive(Eq, Show)
+priv enum Type {
+    Unit, Str, Bool, I32, I64, U32, U64, F64,
+    /// Any JSON value: `std.json.Value`.
+    Json,
+    /// The undecoded body: `Vec<u8>`.
+    Bytes,
+    /// The undecoded response, status and headers included.
+    Raw,
+    /// A number in a path, query, header or cookie.
+    NumberParam,
+    List { item: Box<Type> },
+    Dict { value: Box<Type> },
+    Maybe { inner: Box<Type> },
+    Named { id: u64 },
+}
+
+@derive(Copy, Eq, Show)
+priv enum JsonKind { Str, Number, Bool, List, Object, Unknown }
+
+@derive(Eq, Show)
+priv struct Field {
+    priv name: str,
+    priv wire: str,
+    priv ty: Type,
+    priv required: bool,
+    priv nullable: bool,
+    priv doc: str,
+    /// The value every instance must have, because a union tells its members apart by it.
+    priv tag: Option<str> = .None,
+    /// Whether the value sits behind a `Boxed*` wrapper: it closes a type cycle, or is large.
+    priv boxed: bool = false,
+}
+
+@derive(Eq, Show)
+priv struct Variant { priv name: str, priv wire: str }
+
+@derive(Eq, Show)
+priv struct Member {
+    priv name: str,
+    priv ty: Type,
+    priv kind: JsonKind,
+    /// Discriminator values that select this member.
+    priv tags: Vec<str>,
+    priv boxed: bool = false,
+}
+
+@derive(Eq, Show)
+priv enum Body {
+    /// Registered, but not lowered yet.
+    Pending,
+    Struct { fields: Vec<Field> },
+    Enum { variants: Vec<Variant> },
+    /// `tag` is the property that tells members apart, or empty when their JSON kind does.
+    Union { tag: str, members: Vec<Member> },
+    /// A single value under its own name, encoded as that value.
+    Wrapper { inner: Type },
+}
+
+@derive(Eq, Show)
+priv struct Decl {
+    priv name: str,
+    priv doc: str,
+    priv body: Body,
+    /// Whether it comes from `components/schemas`, which are generated even when unused.
+    priv component: bool,
+    /// The name of its `Boxed*` wrapper, when one is needed.
+    priv box_name: str = "",
+    /// Whether a request body can contain it.
+    priv in_request: bool = false,
+    /// Whether a path, query, header or cookie parameter uses it.
+    priv in_param: bool = false,
+    priv used: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum ParamPlace { Path, Query, Header, Cookie }
+
+@derive(Eq, Show)
+priv struct Param {
+    priv name: str,
+    priv wire: str,
+    priv place: ParamPlace,
+    priv ty: Type,
+    priv required: bool,
+}
+
+/// A documented failure, for example status `404` with a body of type `Error`.
+@derive(Eq, Show)
+priv struct ErrorCase { priv status: str, priv ty: Type }
+
+@derive(Eq, Show)
+priv struct Operation {
+    priv name: str,
+    priv method: str,
+    priv path: str,
+    priv status: u64,
+    priv doc: str,
+    priv params: Vec<Param>,
+    priv body: Option<Type>,
+    priv body_name: str,
+    priv returns: Type,
+    priv errors: Vec<ErrorCase>,
+}
+
+@derive(Eq, Show)
+priv struct Service {
+    priv tag: str,
+    priv name: str,
+    priv doc: str,
+    priv operations: Vec<Operation>,
+}
+
+@derive(Eq, Show)
+priv struct Model {
+    priv title: str,
+    priv base_url: str,
+    priv decls: Vec<Decl>,
+    priv services: Vec<Service>,
+}

@@ -1,0 +1,187 @@
+openapi: 3.0.3
+info:
+  title: Petstore
+  version: 1.0.0
+servers:
+  - url: https://{region}.petstore.example/v1
+    variables:
+      region: { default: eu }
+tags:
+  - name: pets
+    description: Everything about the animals.
+paths:
+  /pets:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      tags: [pets]
+      operationId: listPets
+      summary: List pets
+      description: |
+        Returns pets in the order they arrived.
+
+        This second paragraph is not repeated in the generated code.
+      parameters:
+        - { name: tag, in: query, schema: { type: array, items: { type: string } } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/Status' } }
+        - { name: max-weight, in: query, schema: { type: number } }
+        - { name: type, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Pet' } }
+        default: { $ref: '#/components/responses/Failure' }
+    post:
+      tags: [pets]
+      operationId: createPet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Pet' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pet' }
+  /pets/{pet-id}:
+    parameters:
+      - { name: pet-id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [pets]
+      operationId: getPet
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pet' }
+        '404': { $ref: '#/components/responses/Failure' }
+    patch:
+      tags: [pets]
+      operationId: updatePet
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PetPatch' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pet' }
+    delete:
+      tags: [pets]
+      operationId: deletePet
+      responses:
+        '204': { description: Gone }
+  /pets/{pet-id}/nickname:
+    get:
+      tags: [pets]
+      operationId: getNickname
+      parameters:
+        - { name: pet-id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: A bare JSON string
+          content:
+            application/json:
+              schema: { type: string, nullable: true }
+  /jobs/{id}:cancel:
+    post:
+      responses:
+        '200':
+          description: Cancelled now
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Category' }
+        '202': { description: Will be cancelled }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+components:
+  parameters:
+    Tenant: { name: X-Tenant, in: header, schema: { type: string } }
+  responses:
+    Failure:
+      description: Something went wrong
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: integer, format: int32 }
+        message: { type: string }
+    Status:
+      type: string
+      enum: [available, in-progress, '+1', '-1', other]
+    Animal:
+      type: object
+      required: [name, petType]
+      properties:
+        name: { type: string, description: What to call it. }
+        petType: { type: string }
+        status: { $ref: '#/components/schemas/Status' }
+        $meta: { type: object, additionalProperties: { type: string } }
+    Cat:
+      allOf:
+        - $ref: '#/components/schemas/Animal'
+        - type: object
+          required: [livesLeft]
+          properties:
+            livesLeft: { type: integer }
+    Dog:
+      allOf:
+        - $ref: '#/components/schemas/Animal'
+        - type: object
+          properties:
+            breed: { type: string }
+            type: { type: string }
+    Pet:
+      description: Any animal in the store.
+      oneOf:
+        - $ref: '#/components/schemas/Cat'
+        - $ref: '#/components/schemas/Dog'
+      discriminator:
+        propertyName: petType
+        mapping:
+          cat: '#/components/schemas/Cat'
+          dog: Dog
+    PetPatch:
+      type: object
+      properties:
+        name: { type: string }
+        breed: { type: string, nullable: true }
+    Category:
+      type: object
+      required: [name, children]
+      properties:
+        name: { type: string }
+        children: { type: array, items: { $ref: '#/components/schemas/Category' } }
+        parent: { $ref: '#/components/schemas/Category' }
+    TextOrCount:
+      oneOf:
+        - type: string
+        - type: integer
+    Vague:
+      description: Nothing tells these apart.
+      anyOf:
+        - $ref: '#/components/schemas/PetPatch'
+        - $ref: '#/components/schemas/Category'
+    Shape:
+      oneOf:
+        - type: object
+          required: [kind, radius]
+          properties:
+            kind: { type: string, enum: [circle] }
+            radius: { type: number }
+        - type: object
+          required: [kind, side]
+          properties:
+            kind: { type: string, enum: [square] }
+            side: { type: number }

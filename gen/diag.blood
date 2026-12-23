@@ -1,0 +1,19 @@
+/// Problems found in an OpenAPI document, each tied to the place that caused it.
+namespace bopenapi.gen
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning }
+
+/// One problem. `at` is a JSON pointer into the document, such as `#/paths/~1pets/get`.
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub at: str,
+    pub message: str,
+}
+
+/// `petstore.yaml: warning: #/paths/~1pets/get: ...`
+pub fn Diagnostic.render(d: Diagnostic, source: str) -> str {
+    let level = match d.severity { .Error => "error", .Warning => "warning" }
+    "${source}: ${level}: ${d.at}: ${d.message}"
+}

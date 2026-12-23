@@ -1,0 +1,61 @@
+/// Runs the command on an in-memory file system.
+namespace bopenapi
+
+priv const SPEC: str = "openapi: 3.0.0\ninfo: { title: T, version: '1' }\npaths: {}\n"
+
+priv fn on(command: str, spec: str) -> Outcome needs { std.sys.Fs } { run([command.clone(), "--out", "out", spec.clone()]) }
+
+test "generate then check is clean, and an edit is noticed" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", SPEC)?
+        assert on("check", "t.yaml").code == 1
+        assert !std.sys.Fs.exists("out/t.api.blood")?
+        assert on("generate", "t.yaml").code == 0
+        assert on("check", "t.yaml").code == 0
+        std.sys.write_text("t.yaml", "${SPEC}components: {}\n")?
+        let after = on("check", "t.yaml")
+        assert after.code == 1
+        assert after.stdout.contains("outdated: out/t.api.blood")
+    }
+}
+
+test "files from elsewhere are never overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", SPEC)?
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.write_text("out/t.api.blood", "namespace mine\n")?
+        assert on("generate", "t.yaml").code == 2
+        assert std.sys.Fs.read_text("out/t.api.blood")? == "namespace mine\n"
+    }
+}
+
+test "a second document can't share an output directory" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.yaml", SPEC)?
+        std.sys.write_text("b.yaml", SPEC)?
+        assert on("generate", "a.yaml").code == 0
+        assert on("generate", "b.yaml").code == 2
+        assert on("check", "b.yaml").stdout.contains("stale: out/a.api.blood")
+        assert !std.sys.Fs.exists("out/b.api.blood")?
+    }
+}
+
+test "a refused document writes nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", "swagger: '2.0'\n")?
+        let outcome = on("generate", "t.yaml")
+        assert outcome.code == 2
+        assert outcome.stderr.contains("Swagger 2.0")
+        assert !std.sys.Fs.exists("out")?
+    }
+}
+
+test "bad arguments explain themselves" {
+    provide { std.sys.MemFs } {
+        assert run([]).code == 2
+        assert run(["--help"]).code == 0
+        assert run(["generate", "t.yaml"]).stderr.contains("missing --out")
+        assert run(["generate", "--out", "out", "--namespace", "Not Ok", "t.yaml"]).stderr.contains("can't be a namespace")
+        assert on("generate", "gone.yaml").stderr.contains("can't read `gone.yaml`")
+    }
+}

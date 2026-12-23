@@ -1,0 +1,76 @@
+# bopenapi
+
+Generates typed Blood API clients from OpenAPI 3.0 and 3.1 documents, in YAML or JSON. It is written
+in Blood and needs no JVM.
+
+    bopenapi generate --out DIR [--namespace NAME] [--skip-unsupported] SPEC
+    bopenapi check    --out DIR [--namespace NAME] [--skip-unsupported] SPEC
+
+`generate` writes `DIR/<namespace>.api.blood` and `DIR/bopenapi.manifest`. `check` writes nothing and
+reports files that are missing, outdated or stale; pass it the same options. Use one directory per
+document. Files that bopenapi did not generate are never overwritten.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Generated, or `check` found everything current |
+| 1 | `check` found a difference |
+| 2 | Bad arguments, a file problem, or a document that can't be expressed |
+
+Build it with `blood build bopenapi.main -o bopenapi`.
+
+## Using the result
+
+The generated file declares one `@derive(http.Api)` service per tag, which gives you a typed client
+(and a server router). The package that holds it needs the `http` dependency (`blood pkg add http`).
+
+```blood
+provide { http.Client.Host, http.Call.FromClient } {
+    let api = petstore.PetsApi.Client { base: petstore.BASE_URL }
+    let pet = api.get_pet("7")?
+}
+```
+
+For a bearer token, add the layer `http.Client.Bearer(token)`. Security schemes are not generated.
+`examples/petstore` has a document, its output and tests that call it.
+
+## How schemas map
+
+| OpenAPI | Blood |
+|---|---|
+| Optional or nullable property | `Option<T>` |
+| Optional *and* nullable, in a request | `Option<Option<T>>`: `.None` omits it, `.Some(.None)` sends `null` |
+| String `enum` | An enum with an `Unrecognized` variant, so new values don't break decoding |
+| `oneOf`/`anyOf` with a discriminator, distinct constants or distinct JSON kinds | An enum, also with `Unrecognized` |
+| Any other union | `std.json.Value`, with a warning |
+| `allOf` | One struct with all properties |
+| Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
+| Successful responses that differ | `http.Response`, undecoded, with a warning |
+
+Error bodies are listed in each operation's doc comment. Decode them from
+`http.ClientError.Response { body, .. }`.
+
+## Limits
+
+An operation is refused if it needs one of these. `--skip-unsupported` leaves it out with a warning.
+
+- Request bodies other than JSON (forms, multipart, binary)
+- Two parameters in one path segment, such as `{base}...{head}`
+- Required parameters that are objects or comma-separated lists. Optional ones are dropped with a warning.
+
+Also good to know:
+
+- References to other files are refused. Bundle the document first.
+- Constraints such as `minLength` or `pattern` are not checked.
+- When decoding, an optional nullable property that is `null` looks the same as a missing one.
+- `readOnly` and `writeOnly` are ignored.
+- A tag with many operations is split into `PetsApi`, `PetsApi2` and so on, because the derive can nest
+  at most 512 levels. Adding an operation can move later ones to the next service.
+- Blood 0.0.19 wrongly rejects types nested about 25 levels deep through `Vec` (`linear_not_consumed`).
+  Stripe's document hits this, so its output does not compile.
+
+## Development
+
+`gen/` is the library (no capabilities), `cli/` the command. Run `blood check && blood test`. After
+changing the output, regenerate the example:
+
+    bopenapi generate --out examples/petstore/generated examples/petstore/petstore.yaml

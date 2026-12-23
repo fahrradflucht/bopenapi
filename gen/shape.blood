@@ -1,0 +1,103 @@
+/// Collects the properties of an object schema, `allOf` parts included.
+namespace bopenapi.gen
+
+priv const MAX_ALL_OF_DEPTH: u64 = 32
+
+priv struct Prop { priv key: str, priv node: yaml.NodeId, priv at: str }
+
+priv struct Shape {
+    priv props: Vec<Prop> = [],
+    priv required: Vec<str> = [],
+    /// Whether undeclared properties are explicitly allowed.
+    priv open: bool = false,
+    /// Properties that `allOf` parts define differently.
+    priv conflicts: Vec<str> = [],
+}
+
+priv struct NotAnObject { priv reason: str }
+
+priv fn find_prop(s: Shape, key: str) -> Option<u64> {
+    for i in 0..s.props.len() { if s.props[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn requires_prop(s: Shape, key: str) -> bool { s.required.contains(key) }
+
+/// Keys that describe a schema without changing which values it accepts.
+priv const ANNOTATION_KEYS: str = " description title example examples default deprecated readOnly writeOnly "
+
+/// The entries that decide the type. A `format` does so only for integers.
+priv fn meaningful(doc: yaml.Doc, node: yaml.NodeId) -> Vec<Entry> {
+    let is_integer = types_of(doc, node).contains("integer")
+    [e.clone() for e in entries(doc, node)
+        if !ANNOTATION_KEYS.contains(" ${e.key} ") && (is_integer || e.key != "format")]
+}
+
+/// Whether two schemas say the same, leaving annotations aside. Keys must come in the same order.
+priv fn same_schema(doc: yaml.Doc, a: yaml.NodeId, b: yaml.NodeId) -> bool {
+    if a.idx == b.idx { return true }
+    if is_map(doc, a) && is_map(doc, b) {
+        let left = meaningful(doc, a)
+        let right = meaningful(doc, b)
+        if left.len() != right.len() { return false }
+        for i in 0..left.len() {
+            if left[i].key != right[i].key || !same_schema(doc, left[i].node, right[i].node) { return false }
+        }
+        return true
+    }
+    if doc.kind(a) is .Seq && doc.kind(b) is .Seq {
+        let left = elements(doc, a)
+        let right = elements(doc, b)
+        if left.len() != right.len() { return false }
+        for i in 0..left.len() { if !same_schema(doc, left[i], right[i]) { return false } }
+        return true
+    }
+    doc.kind(a) is .Scalar && doc.kind(b) is .Scalar && (doc.as_str(a) ?? "") == (doc.as_str(b) ?? "")
+}
+
+/// Adds `prop`; a later definition replaces an earlier one in place.
+priv fn put_prop(mut s: Shape, move prop: Prop) {
+    match find_prop(s, prop.key) {
+        .Some(i) => s.props[i] = prop
+        .None => s.props.push(prop)
+    }
+}
+
+/// The object `node` describes, or why it isn't one.
+priv fn shape_of(doc: yaml.Doc, start: yaml.NodeId, start_at: str, depth: u64) -> Shape fails { NotAnObject } {
+    if depth > MAX_ALL_OF_DEPTH { fail NotAnObject { reason: "`allOf` is nested too deeply" } }
+    let target = try { deref(doc, start, start_at)? } catch {
+        BadRef { message } => fail NotAnObject { reason: message }
+    }
+    let node = target.node
+    for kind in types_of(doc, node) {
+        if kind != "object" { fail NotAnObject { reason: "it mixes an object with type `${kind}`" } }
+    }
+    if union_members(doc, node, target.at).len() > 0 {
+        fail NotAnObject { reason: "it mixes properties with `oneOf` or `anyOf`" }
+    }
+    let shape = Shape {}
+    let parts = list_at(doc, node, "allOf")
+    for i in 0..parts.len() {
+        let part = shape_of(doc, parts[i], "${target.at}/allOf/${i}", depth + 1)?
+        for prop in part.props {
+            if find_prop(shape, prop.key) is .Some(at) && !same_schema(doc, shape.props[at].node, prop.node) {
+                shape.conflicts.push(prop.key.clone())
+            }
+            put_prop(mut shape, Prop { key: prop.key.clone(), node: prop.node, at: prop.at.clone() })
+        }
+        for key in part.required { shape.required.push(key.clone()) }
+        for key in part.conflicts { shape.conflicts.push(key.clone()) }
+        if part.open { shape.open = true }
+    }
+    if child(doc, node, "properties") is .Some(props) {
+        for entry in entries(doc, props) {
+            put_prop(mut shape, Prop { key: entry.key.clone(), node: entry.node, at: under("${target.at}/properties", entry.key) })
+        }
+    }
+    for item in list_at(doc, node, "required") { shape.required.push(doc.as_str(item) ?? "") }
+    if child(doc, node, "additionalProperties") is .Some(extra) {
+        if is_map(doc, extra) || doc.as_str(extra) == .Some("true") { shape.open = true }
+    }
+    shape
+}

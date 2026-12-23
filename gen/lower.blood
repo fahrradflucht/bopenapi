@@ -1,0 +1,59 @@
+/// The state shared by everything that turns document nodes into the [[Model]].
+namespace bopenapi.gen
+
+priv const MAX_SCHEMA_DEPTH: u64 = 64
+
+/// The name a schema gets if it needs a type of its own. `fixed` names already belong to it.
+priv struct Hint { priv name: str, priv fixed: bool = false }
+
+/// One possible shape of a union.
+priv struct Candidate {
+    priv node: yaml.NodeId,
+    priv at: str,
+    priv kind: JsonKind,
+    priv tags: Vec<str> = [],
+}
+
+/// How to lower the body of a registered type. Bodies wait in a queue, so types may refer to
+/// each other in any order.
+priv enum Plan { Struct { shape: Shape }, Union { tag: str, candidates: Vec<Candidate> } }
+
+priv struct Pending { priv id: u64, priv at: str, priv plan: Plan }
+
+priv struct Lower {
+    priv decls: Vec<Decl> = [],
+    priv queue: Vec<Pending> = [],
+    /// Types of `$$ref` targets already seen.
+    priv refs: Map<str, Type>,
+    /// `$$ref` targets being lowered right now.
+    priv active: Vec<str> = [],
+    priv component_names: Map<str, str>,
+    priv names: Names,
+    priv diags: Vec<Diagnostic> = [],
+    /// Whether unsupported parts are left out instead of refused.
+    priv skip_unsupported: bool = false,
+    priv refused: u64 = 0,
+    priv depth: u64 = 0,
+}
+
+priv fn warn(mut lo: Lower, at: str, message: str) {
+    lo.diags.push(Diagnostic { severity: .Warning, at: at.clone(), message: message.clone() })
+}
+
+/// Reports something the generator can't express. It is an error unless the caller chose to skip.
+priv fn refuse(mut lo: Lower, at: str, message: str) {
+    lo.refused += 1
+    let severity: Severity = if lo.skip_unsupported { .Warning } else { .Error }
+    lo.diags.push(Diagnostic { severity, at: at.clone(), message: message.clone() })
+}
+
+/// Registers a type and returns its id.
+priv fn declare(mut lo: Lower, hint: Hint, doc_text: str, move body: Body) -> u64 {
+    let name = if hint.fixed { hint.name.clone() } else { claim_name(mut lo.names, hint.name) }
+    lo.decls.push(Decl { name, doc: doc_text.clone(), body, component: hint.fixed })
+    lo.decls.len() - 1
+}
+
+priv fn summary_of(doc: yaml.Doc, node: yaml.NodeId) -> str {
+    first_paragraph(text_at(doc, node, "description") ?? text_at(doc, node, "title") ?? "")
+}

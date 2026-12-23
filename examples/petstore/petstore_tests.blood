@@ -1,0 +1,92 @@
+/// Calls the generated client against a stubbed HTTP client, so no test opens a socket.
+namespace petstore
+
+priv fn mia() -> Pet { .Cat(Cat { name: "Mia", status: .None, meta: .None, lives_left: 9 }) }
+
+test "a union decodes by its discriminator" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_get("/v1/pets/7", 200, r#"{"livesLeft":9,"petType":"cat","name":"Mia","new":1}"#)
+        assert PetsApi.Client { base: BASE_URL }.get_pet("7")? == mia()
+    }
+}
+
+test "a union encodes its discriminator without being told" {
+    assert std.json.encode(mia()) == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
+}
+
+test "an unknown union member survives a round trip" {
+    let emu = std.json.decode<Pet>(r#"{"petType":"emu","legs":2}"#)?
+    assert emu is .Unrecognized(_)
+    assert std.json.encode(emu) == r#"{"petType":"emu","legs":2}"#
+}
+
+test "an unknown enum value survives a round trip" {
+    let status = std.json.decode<Status>("\"sold\"")?
+    assert status == .Unrecognized("sold")
+    assert std.json.encode(status) == "\"sold\""
+    assert std.json.decode<Status>("\"-1\"")? == .Minus1
+}
+
+test "a missing required field is an error" {
+    let ok = try { let _ = std.json.decode<Error>(r#"{"code":1}"#)?; true } catch { std.json.Bad { .. } => false }
+    assert !ok
+}
+
+test "query and path parameters use their wire names" {
+    let url = PetsApi.Url {}
+    assert url.list_pets("cat", ["a", "b"], .Some(.InProgress), .Some(NumberParam { value: 1.5 }))
+        == "/pets?type=cat&tag=a&tag=b&status=in-progress&max-weight=1.5"
+    assert url.get_pet("a b") == "/pets/a%20b"
+    assert DefaultApi.Url {}.post_jobs_id_cancel(4) == "/jobs/4:cancel"
+}
+
+test "a patch tells leaving a field alone from clearing it" {
+    assert std.json.encode(PetPatch { name: .None, breed: .None }) == "{}"
+    assert std.json.encode(PetPatch { name: .None, breed: .Some(.None) }) == r#"{"breed":null}"#
+    assert std.json.encode(PetPatch { name: .None, breed: .Some(.Some("pug")) }) == r#"{"breed":"pug"}"#
+}
+
+test "a type can contain itself" {
+    let text = r#"{"name":"b","children":[{"name":"c","children":[]}],"parent":{"name":"a","children":[]}}"#
+    let category = std.json.decode<Category>(text)?
+    assert category.parent is .Some(parent) && parent.value.view().name == "a"
+    assert std.json.encode(category) == text
+}
+
+test "a union without a discriminator decodes by JSON kind or by a constant" {
+    assert std.json.decode<TextOrCount>("\"x\"")? == .Text("x")
+    assert std.json.decode<TextOrCount>("3")? == .Number(3)
+    assert std.json.decode<Shape>(r#"{"kind":"square","side":2.0}"#)? == .Square(ShapeSquare { side: 2.0 })
+}
+
+test "a bare JSON string response is decoded, not passed through" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_get("/v1/pets/7/nickname", 200, "\"Mi\\u0061\"")
+        http.ClientStubCtrl.on_get("/v1/pets/8/nickname", 200, "null")
+        let api = PetsApi.Client { base: BASE_URL }
+        assert api.get_nickname("7")?.value == .Some("Mia")
+        assert api.get_nickname("8")?.value == .None
+    }
+}
+
+test "error bodies and undecoded responses are reachable" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_get("/v1/pets/9", 404, r#"{"code":4,"message":"gone"}"#)
+        http.ClientStubCtrl.on_post("/v1/jobs/4:cancel", 202, "")
+        http.ClientStubCtrl.on_delete("/v1/pets/9", 204, "")
+        let got = try { let _ = PetsApi.Client { base: BASE_URL }.get_pet("9")?; "" } catch {
+            http.ClientError.Response { status, body, .. } => {
+                let error = std.json.decode_bytes<Error>(body) ?? Error { code: 0, message: "unreadable" }
+                "${status} ${error.message}"
+            }
+            _ => "other"
+        }
+        assert got == "404 gone"
+        assert DefaultApi.Client { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
+        PetsApi.Client { base: BASE_URL }.delete_pet("9")?
+    }
+}
+
+test "a union shows as its JSON" {
+    assert "${mia()}" == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
+}
