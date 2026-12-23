@@ -1,0 +1,53 @@
+name: Build
+
+# Checks, tests and builds on Linux. Given a tag, it also builds on macOS, whose runners are
+# scarce, and adds the binaries to that tag's release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.tag && '["linux-x86_64", "linux-arm64", "macos-arm64"]' || '["linux-x86_64", "linux-arm64"]') }}
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner || 'macos-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      - name: Install the Blood version that workspace.blood pins
+        run: |
+          version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - run: blood lint gen cli examples/petstore
+      - run: blood build bopenapi.main -o bopenapi
+      - run: ./bopenapi check --out examples/petstore/generated examples/petstore/petstore.yaml
+
+      - name: Add the binary to the release
+        if: inputs.tag
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: bopenapi-${{ matrix.target }}.tar.gz
+        run: |
+          tar -czf "$ARCHIVE" bopenapi LICENSE
+          shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+          gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber --repo "$GITHUB_REPOSITORY"

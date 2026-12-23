@@ -1,0 +1,43 @@
+name: Release
+
+# Publishes the release right away. Each platform then adds its binary when it's done, so one
+# that hangs doesn't hold up the others. Run it by hand to fill in an existing tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, such as v0.1.1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ env.TAG }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Check that the tag matches the package versions
+        run: |
+          for package in cli gen; do
+            grep -qF "version: \"${TAG#v}\"" "$package/package.blood" ||
+              { echo "::error::$package/package.blood does not have the version of $TAG"; exit 1; }
+          done
+      - name: Publish the release
+        run: gh release view "$TAG" || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+
+  binaries:
+    needs: release
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
