@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   build:
     name: ${{ matrix.target }}
@@ -43,6 +47,7 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood lint gen cli examples/petstore

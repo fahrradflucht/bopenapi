@@ -9,6 +9,7 @@ With Blood 0.0.20 and Clang 16 or newer installed, build the CLI from the reposi
 and put the resulting binary on your `PATH`.
 
 ```sh
+blood pkg fetch
 blood build bopenapi.main -o bopenapi
 ```
 
