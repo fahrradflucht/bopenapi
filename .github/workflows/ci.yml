@@ -1,6 +1,7 @@
 name: CI
 
-# Checks and builds every push. A tag `vX.Y.Z` also publishes the binaries as a release.
+# Checks and builds every push on Linux. A tag `vX.Y.Z` adds macOS, whose runners are scarce, and
+# publishes the binaries as a release.
 on:
   push:
     branches: [main]
@@ -20,11 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        target: ${{ fromJSON(github.ref_type == 'tag' && '["linux-x86_64", "linux-arm64", "macos-arm64"]' || '["linux-x86_64", "linux-arm64"]') }}
         include:
-          - { target: macos-arm64, runner: macos-15 }
           - { target: linux-x86_64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner || 'macos-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
