@@ -10,6 +10,50 @@ tags:
   - name: pets
     description: Everything about the animals.
 paths:
+  /adoptions:
+    get:
+      tags: [adoptions]
+      operationId: listAdoptions
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - name: created
+          in: query
+          style: deepObject
+          explode: true
+          description: Only adoptions from this time.
+          schema:
+            anyOf:
+              - { type: integer }
+              - { type: object, properties: { gte: { type: integer }, lt: { type: integer } } }
+        - { name: expand, in: query, style: deepObject, schema: { type: array, items: { type: string } } }
+      responses:
+        '200':
+          description: Their ids.
+          content: { application/json: { schema: { type: array, items: { type: string } } } }
+    post:
+      tags: [adoptions]
+      operationId: createAdoption
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [pet]
+              properties:
+                pet: { type: string }
+                tags: { type: array, items: { type: string } }
+                home: { type: object, properties: { city: { type: string }, floor: { type: integer } } }
+                visits:
+                  type: array
+                  items: { type: object, properties: { day: { type: string }, by: { type: array, items: { type: string } } } }
+                note: { type: string, nullable: true }
+                address: { type: object, properties: { city: { type: string } } }
+            encoding:
+              home: { style: deepObject, explode: true }
+              visits: { style: deepObject, explode: true }
+      responses:
+        '204': { description: Done. }
   /pets:
     parameters:
       - $ref: '#/components/parameters/Tenant'

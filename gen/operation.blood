@@ -104,6 +104,8 @@ priv fn lower_params(
     doc: yaml.Doc, mut lo: Lower, op_name: str, at: str, template: PathTemplate, listed: Vec<Target>, mut names: Names,
 ) -> Vec<Param> {
     let out: Vec<Param> = []
+    let bracketed: Vec<Field> = []
+    let field_names = new_names()
     for target in listed {
         let node = target.node
         let wire = text_at(doc, node, "name") ?? ""
@@ -123,6 +125,15 @@ priv fn lower_params(
         if child(doc, node, "schema") is .Some(schema) {
             let hint = Hint { name: "${pascal(op_name)}${pascal(wire)}" }
             let full = lower_type(doc, mut lo, schema, "${target.at}/schema", hint)
+            if place is .Query && text_is(doc, node, "style", "deepObject") {
+                let nullable = full is .Maybe(_)
+                let inner = match full { .Maybe(inner) => inner.get(), other => other.clone() }
+                bracketed.push(Field {
+                    name: claim_name(mut field_names, snake(wire)), wire, ty: inner, nullable, required,
+                    doc: summary_of(doc, node),
+                })
+                continue
+            }
             ty = param_type(mut lo, full, place)
             why = "its type doesn't fit in a ${where_text} parameter"
             let style = text_at(doc, node, "style") ?? ""
@@ -144,6 +155,7 @@ priv fn lower_params(
         if is_keyword(wanted) { wanted = "${wanted}_param" }
         out.push(Param { name: claim_name(mut names, wanted), wire, place, ty: known, required })
     }
+    if bracketed.len() > 0 { out.push(bracketed_param(mut lo, op_name, move bracketed, mut names)) }
     for wire in template.params {
         let found = false
         for p in out { if p.place is .Path && p.wire == wire { found = true } }
@@ -202,7 +214,7 @@ priv fn is_empty_body(doc: yaml.Doc, body: yaml.NodeId) -> bool {
     true
 }
 
-priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Option<Type> {
+priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Option<RequestBody> {
     let .Some(raw) = child(doc, op.node, "requestBody") else { return .None }
     let at = "${op.at}/requestBody"
     let target = try { deref(doc, raw, at)? } catch {
@@ -210,14 +222,18 @@ priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Op
     }
     let .Some(media) = json_content(doc, target.node) else {
         if is_empty_body(doc, target.node) { return .None }
+        if form_content(doc, target.node) is .Some(form) {
+            let ty = form_body(doc, mut lo, form, target.at, "${pascal(op_name)}Request") ?? return .None
+            return .Some(RequestBody { ty, is_form: true })
+        }
         let names: Vec<str> = []
         if child(doc, target.node, "content") is .Some(content) { names = [e.key.clone() for e in entries(doc, content)] }
-        refuse(mut lo, target.at, "only JSON request bodies are supported, not ${std.text.join(names, ", ")}")
+        refuse(mut lo, target.at, "only JSON and form request bodies are supported, not ${std.text.join(names, ", ")}")
         return .None
     }
     let bare = bare_media(media.key)
     if bare.ends_with("+json") { warn(mut lo, target.at, "the body is sent as `application/json`, not `${bare}`") }
-    .Some(content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request"))
+    .Some(RequestBody { ty: content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request") })
 }
 
 /// What one response carries.

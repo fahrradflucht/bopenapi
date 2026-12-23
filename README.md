@@ -48,6 +48,25 @@ For a bearer token, add the layer `http.Client.Bearer(token)`. Security schemes 
 | Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
 | Successful responses that differ | `http.Response`, undecoded, with a warning |
 
+### Forms and bracketed parameters
+
+Forms are sent through `@http.form`. Each property is written the way its `encoding` asks:
+
+| Property | Sent as |
+|---|---|
+| `style: deepObject` | `home[city]=Bonn`, `visits[0][day]=mon`, at any depth |
+| A list without `encoding` | `tags=a&tags=b` |
+| An object without `encoding` | Its JSON text |
+| `null` | An empty value |
+
+OpenAPI doesn't define how `deepObject` writes lists or nested objects. bopenapi numbers lists, as Stripe does.
+
+Query parameters with `style: deepObject` are collected in one struct per operation, such as
+`ListChargesQuery`. The generated types can write forms but not read them, so a server built on the
+generated router can't accept them.
+
+### Errors
+
 Error bodies are listed in each operation's doc comment. Decode them from
 `http.ClientError.Response { body, .. }`.
 
@@ -55,7 +74,8 @@ Error bodies are listed in each operation's doc comment. Decode them from
 
 An operation is refused if it needs one of these. `--skip-unsupported` leaves it out with a warning.
 
-- Request bodies other than JSON (forms, multipart, binary)
+- Request bodies other than JSON and `application/x-www-form-urlencoded` (multipart, text, binary)
+- Form fields whose `encoding` is neither the default nor `deepObject`
 - Two parameters in one path segment, such as `{base}...{head}`
 - Required parameters that are objects or comma-separated lists. Optional ones are dropped with a warning.
 
@@ -65,6 +85,8 @@ Also good to know:
 - Constraints such as `minLength` or `pattern` are not checked.
 - When decoding, an optional nullable property that is `null` looks the same as a missing one.
 - `readOnly` and `writeOnly` are ignored.
+- An optional request body is always sent. If all its fields are optional, pass an empty struct.
+- Type names over 100 characters lose their middle, because Blood allows 128.
 - A tag with many operations is split into `PetsApi`, `PetsApi2` and so on, because the derive can nest
   at most 512 levels. Adding an operation can move later ones to the next service.
 - Blood 0.0.19 rejects a chain of 22 or more types nested through `Vec` with a misleading

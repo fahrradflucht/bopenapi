@@ -74,11 +74,17 @@ priv struct Decl {
     priv in_request: bool = false,
     /// Whether a path, query, header or cookie parameter uses it.
     priv in_param: bool = false,
+    /// Set when it is sent as a form or query: the properties written like `a[b]=1`.
+    priv form: Option<Vec<str>> = .None,
     priv used: bool = false,
 }
 
 @derive(Copy, Eq, Show)
-priv enum ParamPlace { Path, Query, Header, Cookie }
+priv enum ParamPlace {
+    Path, Query, Header, Cookie,
+    /// A struct of query parameters written like `a[b]=1`.
+    Bracketed,
+}
 
 @derive(Eq, Show)
 priv struct Param {
@@ -93,6 +99,10 @@ priv struct Param {
 @derive(Eq, Show)
 priv struct ErrorCase { priv status: str, priv ty: Type }
 
+/// What an operation sends: JSON, or a form.
+@derive(Eq, Show)
+priv struct RequestBody { priv ty: Type, priv is_form: bool = false }
+
 @derive(Eq, Show)
 priv struct Operation {
     priv name: str,
@@ -101,7 +111,7 @@ priv struct Operation {
     priv status: u64,
     priv doc: str,
     priv params: Vec<Param>,
-    priv body: Option<Type>,
+    priv body: Option<RequestBody>,
     priv body_name: str,
     priv returns: Type,
     priv errors: Vec<ErrorCase>,

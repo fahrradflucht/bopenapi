@@ -157,6 +157,7 @@ priv fn lower_core(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hin
             return some_json(mut lo, at, "it combines `oneOf` with `anyOf`")
         }
         if members.len() == 1 { return lower_type(doc, mut lo, members[0].node, members[0].at, hint) }
+        if members.all(|m| kind_of(doc, m.node) is .Str) { return lower_strings(doc, mut lo, node, at, hint, members) }
         let candidates = [Candidate { parts: [m.clone()], at: m.at.clone(), kind: kind_of(doc, m.node) } for m in members]
         return lower_union(doc, mut lo, node, at, hint, candidates)
     }
@@ -188,6 +189,18 @@ priv fn lower_scalar(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, k
     }
     if !kind.is_empty() { return some_json(mut lo, at, "the type `${kind}` is unknown") }
     .Json
+}
+
+/// The type of a union of strings: an enum when every member lists its values.
+priv fn lower_strings(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, members: Vec<Part>) -> Type {
+    let all: Vec<yaml.NodeId> = []
+    for member in members {
+        let atoms = atoms_of(doc, [member.clone()]) ?? return .Str
+        let choices = common_choices(doc, atoms.own) ?? return .Str
+        for choice in choices { all.push(choice) }
+    }
+    if all.is_empty() { return .Str }
+    lower_choices(doc, mut lo, node, at, hint, ["string"], all, summary_of(doc, node))
 }
 
 /// The type of a value that is one of `choices`. `node` holds the `format`, if there is one.

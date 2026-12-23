@@ -214,6 +214,7 @@ priv fn emit_decl(mut out: str, decls: Vec<Decl>, decl: Decl) {
         .Pending => ()
     }
     if needs_show(decl.body) { emit_show(mut out, decl.name) }
+    if decl.form is .Some(bracketed) { emit_form(mut out, decl.name, bracketed) }
     if !decl.box_name.is_empty() { emit_box(mut out, decl) }
 }
 
@@ -253,12 +254,13 @@ priv fn emit_operation(mut out: str, decls: Vec<Decl>, op: Operation) {
     }
     line(mut out, "    @http.${op.method}(path: ${quoted(op.path)}, status: ${op.status})")
     emit_bindings(mut out, op.params, .Query, "query_params")
+    for p in op.params { if p.place is .Bracketed { line(mut out, "    @http.query_struct(${p.name})") } }
     emit_bindings(mut out, op.params, .Header, "headers")
     emit_bindings(mut out, op.params, .Cookie, "cookies")
     let args = [param_text(decls, p) for p in op.params if p.required]
-    if op.body is .Some(ty) {
-        line(mut out, "    @http.body(${op.body_name})")
-        args.push("${op.body_name}: ${type_text(decls, ty)}")
+    if op.body is .Some(body) {
+        line(mut out, "    @http.${if body.is_form { "form" } else { "body" }}(${op.body_name})")
+        args.push("${op.body_name}: ${type_text(decls, body.ty)}")
     }
     for p in op.params { if !p.required { args.push(param_text(decls, p)) } }
     let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
@@ -287,6 +289,7 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
         line(mut out, "pub const BASE_URL: str = ${quoted(model.base_url)}")
     }
     if uses_number_param(model) { emit_number_param(mut out) }
+    if model.decls.any(|d| d.used && d.form.is_some()) { out.push(FORM_SUPPORT) }
     for decl in model.decls { if decl.used { emit_decl(mut out, model.decls, decl) } }
     for service in model.services {
         line(mut out, "")

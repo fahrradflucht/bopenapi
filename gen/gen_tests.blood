@@ -36,6 +36,17 @@ test "claimed names stay unique without regard to case or underscores" {
     assert claim_name(mut names, "foo_bar") == "foo_bar_3"
 }
 
+test "very long names lose their middle, between words, and stay unique" {
+    let owner = "PostCustomersCustomerSubscriptionsSubscriptionExposedIdRequest"
+    let long = "${owner}PaymentSettingsPaymentMethodOptionsAcssDebitObjectVerificationMethod"
+    let names = new_names()
+    let first = claim_name(mut names, long)
+    assert first == "PostCustomersCustomerSubscriptionsSubscriptionMethodOptionsAcssDebitObjectVerificationMethod"
+    assert claim_name(mut names, long) == "${first}2"
+    assert shortened("a".repeat(300)).len() == 100
+    assert shortened(owner) == owner
+}
+
 test "literals escape quotes, dollars, control bytes and keep UTF-8" {
     assert quoted("a\"b\\c$$d\n\u{1}é") == "\"a\\\"b\\\\c$$$$d\\n\\u{01}é\""
 }
@@ -128,9 +139,45 @@ test "unsupported operations are refused, or left out on request" {
 }
 
 test "an optional parameter that can't be sent is left out with a warning" {
-    let made = run_on(get_op("/a", "operationId: a, parameters: [ { name: f, in: query, style: deepObject, schema: { type: object } } ], responses: { '204': { description: d } }"), false)
+    let made = run_on(get_op("/a", "operationId: a, parameters: [ { name: f, in: query, style: pipeDelimited, schema: { type: array, items: { type: string } } } ], responses: { '204': { description: d } }"), false)
     assert made.source is .Some(source) && source.contains("fn a()")
     assert messages(made).contains("`f` is left out")
+}
+
+/// A POST whose form body has the given properties and encoding, in flow style.
+priv fn form_op(properties: str, encoding: str) -> str {
+    let media = "application/x-www-form-urlencoded: { schema: { type: object, properties: { ${properties} } }, encoding: { ${encoding} } }"
+    "paths:\n  /a:\n    post: { operationId: a, requestBody: { required: true, content: { ${media} } }, responses: { '204': { description: d } } }\n"
+}
+
+test "form bodies use the form attribute and support code appears only when needed" {
+    let source = source_of(form_op("x: { type: string }", ""))
+    assert source.contains("@http.form(body)")
+    assert source.contains("impl http.Query for ARequest {")
+    assert source.contains("priv fn form_fields(")
+    assert !source_of(get_op("/a", "responses: { '204': { description: d } }")).contains("form_fields")
+}
+
+test "form encodings that would change the text are refused, harmless ones are not" {
+    let list = "x: { type: array, items: { type: string } }"
+    let object = "x: { type: object, properties: { y: { type: string } } }"
+    assert run_on(form_op(list, "x: { style: form, explode: true }"), false).source.is_some()
+    assert run_on(form_op(object, "x: { contentType: application/json }"), false).source.is_some()
+    for body in [
+        form_op(list, "x: { style: form, explode: false }"), form_op(list, "x: { style: pipeDelimited }"),
+        form_op(object, "x: { style: form }"), form_op(object, "x: { contentType: application/xml }"),
+    ] {
+        let made = run_on(body, false)
+        assert made.source.is_none()
+        assert messages(made).contains("encoding/x: this encoding of a form field is not supported")
+    }
+}
+
+test "JSON is preferred over a form" {
+    let schema = "{ schema: { type: object, properties: { x: { type: string } } } }"
+    let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { application/x-www-form-urlencoded: ${schema}, application/json: ${schema} } }, responses: { '204': { description: d } } }\n")
+    assert source.contains("@http.body(body)")
+    assert !source.contains("form_fields")
 }
 
 test "multipart bodies are refused" {
@@ -291,6 +338,21 @@ test "properties next to oneOf are shared too, and rule members out" {
     assert source.contains("pub x: Option<str> = .None,")
     assert source.contains("pub y: Option<str> = .None,")
     assert !source.contains("pub z:")
+}
+
+test "a union of strings is a string, or one enum if all values are listed" {
+    let made = run_on(schemas("""
+    P:
+      type: object
+      properties:
+        a: { anyOf: [ { type: string }, { type: string, enum: [''] } ] }
+        b: { oneOf: [ { type: string, enum: [x, y] }, { type: string, enum: [y, z] } ] }
+"""), false)
+    assert messages(made) == ""
+    let .Some(source) = made.source else { fail std.NotFound {} }
+    assert source.contains("pub a: Option<str> = .None,")
+    assert source.contains("pub b: Option<PB> = .None,")
+    assert source.contains("    X,\n    Y,\n    Z,\n")
 }
 
 test "a member may have several discriminator values if no other member shares them" {

@@ -53,12 +53,15 @@ priv fn mark_reachable(mut model: Model) {
     let requests: Vec<u64> = []
     for service in model.services {
         for op in service.operations {
-            for p in op.params { mentions(p.ty, mut roots) }
+            for p in op.params {
+                mentions(p.ty, mut roots)
+                if p.place is .Bracketed { mentions(p.ty, mut requests) }
+            }
             for e in op.errors { mentions(e.ty, mut roots) }
             mentions(op.returns, mut roots)
-            if op.body is .Some(ty) {
-                mentions(ty, mut roots)
-                mentions(ty, mut requests)
+            if op.body is .Some(body) {
+                mentions(body.ty, mut roots)
+                mentions(body.ty, mut requests)
             }
         }
     }

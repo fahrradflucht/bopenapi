@@ -99,3 +99,34 @@ test "error bodies and undecoded responses are reachable" {
 test "a union shows as its JSON" {
     assert "${mia()}" == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
 }
+
+test "a form writes brackets, repeated keys or JSON, as each property asks" {
+    let visit = CreateAdoptionRequestVisitsItem { day: .Some("mon"), by: .Some(["a", "b"]) }
+    let sent = CreateAdoptionRequest {
+        pet: "Mia & co", tags: .Some(["x", "y z"]),
+        home: .Some(CreateAdoptionRequestHome { city: .Some("Köln"), floor: .Some(2) }),
+        visits: .Some([visit]), note: .Some(.None),
+        address: .Some(CreateAdoptionRequestAddress { city: .Some("Bonn") }),
+    }
+    let pairs = http.Form.parse(http.format_query(sent))
+    assert std.text.join(["${pair.0}=${pair.1}" for pair in pairs], "|")
+        == "pet=Mia & co|tags=x|tags=y z|home[city]=Köln|home[floor]=2|visits[0][day]=mon|visits[0][by][0]=a|visits[0][by][1]=b|note=|address={\"city\":\"Bonn\"}"
+    assert http.format_query(CreateAdoptionRequest { pet: "7" }) == "pet=7"
+}
+
+test "bracketed query parameters join the others" {
+    let url = AdoptionsApi.Url {}
+    let since = ListAdoptionsQuery {
+        created: .Some(.Object(ListAdoptionsCreatedObject { gte: .Some(5) })), expand: .Some(["pet"]),
+    }
+    assert url.list_adoptions(since, .Some(3)) == "/adoptions?created%5Bgte%5D=5&expand%5B0%5D=pet&limit=3"
+    assert url.list_adoptions(ListAdoptionsQuery { created: .Some(.Number(9)) }, .None) == "/adoptions?created=9"
+    assert url.list_adoptions(ListAdoptionsQuery {}, .None) == "/adoptions"
+}
+
+test "the client posts a form" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_post("/v1/adoptions", 204, "")
+        AdoptionsApi.Client { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
+    }
+}

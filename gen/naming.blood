@@ -89,8 +89,25 @@ priv fn name_key(name: str) -> str {
 
 priv fn reserve_name(mut n: Names, name: str) { let _ = n.taken.insert(name_key(name)) }
 
+/// The compiler refuses names over 128 bytes; this leaves room for prefixes and numbers.
+priv const MAX_NAME_BYTES: u64 = 100
+
+/// Cuts the middle out of a very long name, between words. The start says whose it is, the end what.
+priv fn shortened(name: str) -> str {
+    if name.len() <= MAX_NAME_BYTES { return name.clone() }
+    let half = MAX_NAME_BYTES / 2
+    let head = half
+    while head > 1 && !is_upper(name.byte(head)) && name.byte(head) != '_' { head -= 1 }
+    if head == 1 { head = half }
+    let tail = name.len() - half
+    while tail < name.len() - 1 && !is_upper(name.byte(tail)) && name.byte(tail) != '_' { tail += 1 }
+    if tail == name.len() - 1 { tail = name.len() - half }
+    "${name[..head]}${name[tail..]}"
+}
+
 /// `wanted`, or `wanted` with the first free number after it.
-priv fn claim_name(mut n: Names, wanted: str) -> str {
+priv fn claim_name(mut n: Names, full: str) -> str {
+    let wanted = shortened(full)
     if n.taken.insert(name_key(wanted)) { return wanted.clone() }
     let i: u64 = 2
     loop {

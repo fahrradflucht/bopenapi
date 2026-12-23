@@ -1,0 +1,144 @@
+/// `application/x-www-form-urlencoded` bodies, and query parameters written with brackets.
+namespace bopenapi.gen
+
+priv fn form_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+    let .Some(content) = child(doc, node, "content") else { return .None }
+    for entry in entries(doc, content) {
+        if bare_media(entry.key) == "application/x-www-form-urlencoded" { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+/// The body type of a form, ready to be written as one. `.None` when it had to be refused.
+priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
+    let here = under("${at}/content", media.key)
+    let .Some(schema) = child(doc, media.node, "schema") else {
+        refuse(mut lo, here, "a form body needs a `schema`")
+        return .None
+    }
+    let shape = try { shape_of(doc, [Part { node: schema, at: "${here}/schema" }])? } catch {
+        NotAnObject { reason } => {
+            refuse(mut lo, here, "a form body must be an object with known properties, but ${reason}")
+            return .None
+        }
+    }
+    let bracketed = bracketed_fields(doc, mut lo, media.node, shape, here) ?? return .None
+    let ty = content_type(doc, mut lo, media, at, name)
+    if ty is .Dict(_) {
+        ty = .Named(declare(mut lo, Hint { name: name.clone() }, "The form fields to send.", .Wrapper(ty)))
+    }
+    let .Named(id) = ty else {
+        refuse(mut lo, here, "a form body must be an object")
+        return .None
+    }
+    if lo.decls[id].form is .Some(known) && known != bracketed {
+        refuse(mut lo, here, "`${lo.decls[id].name}` is already sent as a form that is encoded differently")
+        return .None
+    }
+    lo.decls[id].form = .Some(bracketed)
+    .Some(ty)
+}
+
+/// The properties whose `encoding` asks for `a[b]=1`. Other encodings are refused unless they
+/// describe what happens anyway: lists repeat their key, and objects are sent as JSON text.
+priv fn bracketed_fields(doc: yaml.Doc, mut lo: Lower, media: yaml.NodeId, shape: Shape, at: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let .Some(encoding) = child(doc, media, "encoding") else { return .Some(out) }
+    let before = lo.refused
+    for entry in entries(doc, encoding) {
+        let .Some(i) = find_prop(shape, entry.key) else { continue }
+        let style = text_at(doc, entry.node, "style") ?? ""
+        if style == "deepObject" { out.push(entry.key.clone()); continue }
+        let atoms = atoms_of(doc, shape.props[i].parts) ?? continue
+        let types = common_types(doc, atoms.own) ?? []
+        let kind: JsonKind = if types.len() == 1 && atoms.unions.is_empty() { kind_named(types[0]) } else { .Unknown }
+        let is_plain = kind is .Str | .Number | .Bool
+        let has_style = !style.is_empty() || has(doc, entry.node, "explode")
+        let media_type = bare_media(text_at(doc, entry.node, "contentType") ?? "")
+        let fits = if has_style {
+            is_plain || (kind is .List && (style.is_empty() || style == "form") && !text_is(doc, entry.node, "explode", "false"))
+        } else {
+            media_type.is_empty() || (is_plain && media_type == "text/plain") || (kind is .Object && media_type == "application/json")
+        }
+        if !fits { refuse(mut lo, under("${at}/encoding", entry.key), "this encoding of a form field is not supported") }
+    }
+    if lo.refused > before { .None } else { .Some(out) }
+}
+
+/// One struct for the query parameters of an operation that are written with brackets.
+priv fn bracketed_param(mut lo: Lower, op_name: str, move fields: Vec<Field>, mut names: Names) -> Param {
+    let wires = [f.wire.clone() for f in fields]
+    let hint = Hint { name: "${pascal(op_name)}Query" }
+    let id = declare(mut lo, hint, "Query parameters of `${op_name}` that are written like `a[b]=1`.", .Struct(fields))
+    lo.decls[id].form = .Some(wires)
+    Param { name: claim_name(mut names, "query"), wire: "query", place: .Bracketed, ty: .Named(id), required: true }
+}
+
+/// Lets `@http.form` and `@http.query_struct` send the type.
+priv fn emit_form(mut out: str, name: str, bracketed: Vec<str>) {
+    let refusal = "fail http.QueryError.MalformedQuery { at: 0, detail: \"bopenapi writes forms, but does not read them\" }"
+    line(mut out, "")
+    line(mut out, "impl http.Query for ${name} {")
+    line(mut out, "    fn from_query(_raw: str) -> Self fails { http.QueryError } {")
+    line(mut out, "        ${refusal}")
+    line(mut out, "    }")
+    line(mut out, "    fn from_query_pairs(_pairs: [(str, str)]) -> Self fails { http.QueryError } {")
+    line(mut out, "        ${refusal}")
+    line(mut out, "    }")
+    line(mut out, "    fn write_query(value: Self, mut out: str, mut has_any: bool) {")
+    if bracketed.is_empty() { line(mut out, "        let bracketed: Vec<str> = []") } else {
+        line(mut out, "        let bracketed: Vec<str> = [")
+        for key in bracketed { line(mut out, "            ${quoted(key)},") }
+        line(mut out, "        ]")
+    }
+    line(mut out, "        form_fields(std.json.encode(value), bracketed, mut out, mut has_any)")
+    line(mut out, "    }")
+    line(mut out, "}")
+}
+
+/// The functions that [[emit_form]]'s output calls.
+priv const FORM_SUPPORT: str = """
+
+/// Appends the JSON object `text` as form fields. Properties in `bracketed` become `a[b]=1` and
+/// `a[0]=1` at any depth. Of the others, a list repeats its key and an object is sent as JSON.
+priv fn form_fields(text: str, bracketed: Vec<str>, mut out: str, mut has_any: bool) {
+    let tree = try { std.json.decode<std.json.Value>(text)? } catch {
+        std.json.Bad { .. } => { assert false; std.json.Value.Null }
+    }
+    let .Object { keys, values } = tree else { assert false; return () }
+    for i in 0..keys.len() {
+        if bracketed.contains(keys[i]) {
+            bracket_fields(keys[i], values[i], mut out, mut has_any)
+        } else if values[i] is .List(items) {
+            for k in 0..items.len() { form_field(keys[i], items[k], mut out, mut has_any) }
+        } else {
+            form_field(keys[i], values[i], mut out, mut has_any)
+        }
+    }
+}
+
+priv fn bracket_fields(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { bracket_fields("$${name}[$${keys[i]}]", values[i], mut out, mut has_any) }
+        }
+        .List { items } => {
+            for i in 0..items.len() { bracket_fields("$${name}[$${i}]", items[i], mut out, mut has_any) }
+        }
+        _ => form_field(name, value, mut out, mut has_any)
+    }
+}
+
+/// Appends one field. `null` is sent as an empty value.
+priv fn form_field(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
+    if has_any { out.push("&") }
+    has_any = true
+    std.url.encode_form(mut out, name)
+    out.push("=")
+    match value {
+        .Null => ()
+        .Str { value: text } => std.url.encode_form(mut out, text)
+        _ => std.url.encode_form(mut out, std.json.encode(value))
+    }
+}
+"""
