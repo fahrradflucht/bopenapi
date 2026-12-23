@@ -10,6 +10,23 @@ tags:
   - name: pets
     description: Everything about the animals.
 paths:
+  /clinics/{clinic}:
+    get:
+      tags: [clinics]
+      operationId: getClinic
+      parameters:
+        - $ref: '#/components/parameters/clinic-id'
+        - name: kind
+          in: query
+          schema: { oneOf: [ { type: string }, { type: array, items: { type: string, enum: [cat, dog] } } ] }
+      responses:
+        '204': { description: It exists. }
+    delete:
+      tags: [clinics]
+      operationId: closeClinic
+      parameters: [ { $ref: '#/components/parameters/clinic-id' } ]
+      responses:
+        '204': { description: Closed. }
   /adoptions:
     get:
       tags: [adoptions]
@@ -147,6 +164,12 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer } }
 components:
   parameters:
+    clinic-id:
+      name: clinic
+      in: path
+      required: true
+      description: Its number, or its short name.
+      schema: { oneOf: [ { type: integer }, { type: string } ] }
     Tenant: { name: X-Tenant, in: header, schema: { type: string } }
   responses:
     Failure:

@@ -130,3 +130,13 @@ test "the client posts a form" {
         AdoptionsApi.Client { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
     }
 }
+
+test "a path parameter can be a number or a text, and operations share its type" {
+    let url = ClinicsApi.Url {}
+    let named: ClinicId = .Text("st. paul")
+    assert url.get_clinic(named, ["cat", "dog"]) == "/clinics/st.%20paul?kind=cat&kind=dog"
+    assert url.close_clinic(named) == "/clinics/st.%20paul"
+    assert url.get_clinic(.Number(7), []) == "/clinics/7"
+    assert ClinicId.from_param("7")? == .Number(7)
+    assert ClinicId.from_param("7b")? == .Text("7b")
+}

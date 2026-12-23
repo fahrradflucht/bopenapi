@@ -135,6 +135,35 @@ priv fn kind_text(kind: JsonKind) -> str {
     }
 }
 
+/// Lets a union of texts, numbers and booleans appear in a URL or header.
+priv fn emit_union_param(mut out: str, decls: Vec<Decl>, name: str, members: Vec<Member>) {
+    line(mut out, "")
+    line(mut out, "impl http.ParamValue for ${name} {")
+    line(mut out, "    fn from_param(value: str) -> Self fails { http.ParamError } {")
+    let fallback = "fail http.ParamError.InvalidValue { text: value.clone(), expected: \"${name}\" }"
+    for m in members {
+        if m.kind is .Str {
+            fallback = if m.ty is .Named(id) { ".${m.name}(${decls[id].name}.from_wire(value))" } else { ".${m.name}(value.clone())" }
+        } else {
+            let ty = type_text(decls, m.ty)
+            line(mut out, "        try { return .${m.name}(std.json.decode<${ty}>(value)?) } catch { std.json.Bad { .. } => () }")
+        }
+    }
+    line(mut out, "        ${fallback}")
+    line(mut out, "    }")
+    line(mut out, "    fn write_param(value: Self, mut out: str) {")
+    line(mut out, "        match value {")
+    for m in members {
+        let text = if !(m.kind is .Str) { "std.json.encode(inner)" } else if m.ty is .Named(_) { "inner.to_wire()" } else { "inner" }
+        line(mut out, "            .${m.name}(inner) => out.push(${text})")
+    }
+    line(mut out, "            .Unrecognized(.Str { value: text }) => out.push(text)")
+    line(mut out, "            .Unrecognized(other) => out.push(std.json.encode(other))")
+    line(mut out, "        }")
+    line(mut out, "    }")
+    line(mut out, "}")
+}
+
 priv fn emit_union(mut out: str, decls: Vec<Decl>, decl: Decl, tag: str, members: Vec<Member>) {
     let name = decl.name
     let by = if tag.is_empty() { "the kind of JSON value" } else { "`${tag}`" }
@@ -205,7 +234,10 @@ priv fn emit_decl(mut out: str, decls: Vec<Decl>, decl: Decl) {
     match decl.body {
         .Struct(fields) => emit_struct(mut out, decls, decl, fields)
         .Enum(variants) => emit_enum(mut out, decl, variants)
-        .Union { tag, members } => emit_union(mut out, decls, decl, tag, members)
+        .Union { tag, members } => {
+            emit_union(mut out, decls, decl, tag, members)
+            if decl.in_param { emit_union_param(mut out, decls, decl.name, members) }
+        }
         .Wrapper(inner) => {
             line(mut out, if needs_show(decl.body) { "@derive(std.Json, Eq)" } else { "@derive(std.Json, Eq, Show)" })
             line(mut out, "@std.Json(transparent)")

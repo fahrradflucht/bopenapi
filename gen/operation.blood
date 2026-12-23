@@ -40,20 +40,64 @@ priv fn parse_path(path: str) -> PathTemplate fails { Refused } {
     PathTemplate { literals, params }
 }
 
+/// One member of a union that is told apart by JSON kind.
+priv struct Choice { priv kind: JsonKind, priv is_text_list: bool = false }
+
+/// The members of the union with this `id`, whether its body is lowered yet or not. Empty for any
+/// other type, and for unions with a discriminator.
+priv fn kind_union(doc: yaml.Doc, lo: Lower, id: u64) -> Vec<Choice> {
+    if lo.decls[id].body is .Union { tag, members } {
+        if !tag.is_empty() { return [] }
+        return [Choice { kind: m.kind, is_text_list: m.ty is .List(item) && is_text(lo, item.view()) } for m in members]
+    }
+    for pending in lo.queue {
+        if pending.id != id { continue }
+        let .Union { tag, candidates } = pending.plan else { return [] }
+        if !tag.is_empty() { return [] }
+        return [Choice { kind: c.kind, is_text_list: c.kind is .List && lists_text(doc, c.parts) } for c in candidates]
+    }
+    []
+}
+
+priv fn is_text(lo: Lower, ty: Type) -> bool { ty is .Str || (ty is .Named(id) && lo.decls[id].body is .Enum(_)) }
+
+priv fn lists_text(doc: yaml.Doc, parts: Vec<Part>) -> bool {
+    let atoms = atoms_of(doc, parts) ?? return false
+    let items = parts_at(doc, atoms.own, "items")
+    items.len() > 0 && parts_kind(doc, items) is .Str
+}
+
+/// The type of a parameter's schema. Operations that refer to the same parameter share it.
+priv fn param_schema(doc: yaml.Doc, mut lo: Lower, schema: yaml.NodeId, at: str, hint: Hint) -> Type {
+    let place = "${at}/schema"
+    if !at.starts_with("#/components/parameters/") { return lower_type(doc, mut lo, schema, place, hint) }
+    if lo.refs.lookup(place) is .Some(known) { return known }
+    let ty = lower_type(doc, mut lo, schema, place, Hint { name: pascal(pointer_name(at)) })
+    lo.refs.insert(place, ty.clone())
+    ty
+}
+
 /// The type of a parameter, or `.None` when it can't be written into a URL or header.
-priv fn param_type(mut lo: Lower, ty: Type, place: ParamPlace) -> Option<Type> {
+priv fn param_type(doc: yaml.Doc, mut lo: Lower, ty: Type, place: ParamPlace) -> Option<Type> {
     match ty {
         .Str | .Bool | .I32 | .I64 | .U32 | .U64 => .Some(ty.clone())
         .F64 => .Some(.NumberParam)
-        .Maybe(inner) => param_type(mut lo, inner.view(), place)
+        .Maybe(inner) => param_type(doc, mut lo, inner.view(), place)
         .Named(id) => {
-            if !(lo.decls[id].body is .Enum(_)) { return .None }
+            if !(lo.decls[id].body is .Enum(_)) {
+                let choices = kind_union(doc, lo, id)
+                if choices.is_empty() { return .None }
+                // In a query, one text and a list with one text look the same.
+                if place is .Query && choices.len() == 2 && choices.any(|c| c.kind is .Str)
+                    && choices.any(|c| c.is_text_list) { return .Some(.List(Box.new(Type.Str))) }
+                if !choices.all(|c| c.kind is .Str | .Number | .Bool) { return .None }
+            }
             lo.decls[id].in_param = true
             .Some(ty.clone())
         }
         .List(item) => {
             if !(place is .Query) || item.view() is .List(_) { return .None }
-            match param_type(mut lo, item.view(), place) {
+            match param_type(doc, mut lo, item.view(), place) {
                 .Some(inner) => .Some(.List(Box.new(inner)))
                 .None => .None
             }
@@ -124,7 +168,7 @@ priv fn lower_params(
         let why = "it has no `schema`"
         if child(doc, node, "schema") is .Some(schema) {
             let hint = Hint { name: "${pascal(op_name)}${pascal(wire)}" }
-            let full = lower_type(doc, mut lo, schema, "${target.at}/schema", hint)
+            let full = param_schema(doc, mut lo, schema, target.at, hint)
             if place is .Query && text_is(doc, node, "style", "deepObject") {
                 let nullable = full is .Maybe(_)
                 let inner = match full { .Maybe(inner) => inner.get(), other => other.clone() }
@@ -134,7 +178,7 @@ priv fn lower_params(
                 })
                 continue
             }
-            ty = param_type(mut lo, full, place)
+            ty = param_type(doc, mut lo, full, place)
             why = "its type doesn't fit in a ${where_text} parameter"
             let style = text_at(doc, node, "style") ?? ""
             let is_list = ty is .Some(.List(_))

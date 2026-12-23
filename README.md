@@ -45,6 +45,8 @@ URL. For GitHub's `https://uploads.github.com` that is
 | Optional *and* nullable, in a request | `Option<Option<T>>`: `.None` omits it, `.Some(.None)` sends `null` |
 | String `enum` | An enum with an `Unrecognized` variant, so new values don't break decoding |
 | `oneOf`/`anyOf` with a discriminator, a property whose `enum`/`const` values differ, or distinct JSON kinds | An enum, also with `Unrecognized` |
+| A union of plain values in a path, query, header or cookie | An enum: `.Number(7)` or `.Text("ci.yml")` |
+| A text or a list of texts in a query | `Vec<str>` |
 | Any other union | `std.json.Value`, with a warning |
 | `allOf` | One struct with all properties. One defined several times gets the type that fits every definition |
 | A union inside `allOf`, or next to `properties` | An enum whose members all have the shared properties |

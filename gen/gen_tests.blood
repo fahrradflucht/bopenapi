@@ -243,6 +243,33 @@ paths:
     assert main[..main.find("\n}") ?? 0].contains("fn d()")
 }
 
+test "unions of plain values work as parameters, others are refused" {
+    let source = source_of("""
+paths:
+  /a/{id}:
+    get:
+      operationId: a
+      parameters:
+        - { name: id, in: path, required: true, schema: { oneOf: [ { type: integer }, { type: string, enum: [latest] } ] } }
+        - { name: flag, in: query, schema: { oneOf: [ { type: boolean }, { type: number } ] } }
+        - { name: tags, in: query, schema: { oneOf: [ { type: string }, { type: array, items: { type: string } } ] } }
+      responses: { '204': { description: d } }
+""")
+    assert source.contains("impl http.ParamValue for AId {")
+    assert source.contains("fail http.ParamError.InvalidValue { text: value.clone(), expected: \"AFlag\" }")
+    assert source.contains("tags: Vec<str>")
+    let bad = source_of("""
+paths:
+  /a:
+    get:
+      operationId: a
+      parameters:
+        - { name: x, in: query, required: true, schema: { oneOf: [ { type: integer }, { type: object, properties: { b: { type: string } } } ] } }
+      responses: { '204': { description: d } }
+""")
+    assert bad.contains("doesn't fit in a query parameter")
+}
+
 test "a service too large for the derive is split by levels, not by operations" {
     let body = "paths:\n"
     for i in 0..170u64 { body.push("  /r${i}:\n    get: { tags: [big], operationId: 'op ${i}', responses: { '204': { description: d } } }\n") }
