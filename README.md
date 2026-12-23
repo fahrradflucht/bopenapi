@@ -5,7 +5,7 @@ and 3.1 documents in YAML or JSON.
 
 ## Install
 
-With Blood 0.0.19 and Clang 16 or newer installed, build the CLI from the repository root
+With Blood 0.0.20 and Clang 16 or newer installed, build the CLI from the repository root
 and put the resulting binary on your `PATH`.
 
 ```sh
@@ -60,7 +60,7 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   constraints such as `minLength` or `pattern`.
 - Clients always send a request body when the operation defines one, even if it's optional.
 - Clients buffer uploads in memory and limit responses to 8 MiB.
-- Stripe's generated client currently fails to compile with Blood 0.0.19
+- Stripe's generated client currently fails to compile with Blood 0.0.20
   (see [Blood #2264](https://github.com/anomalyco/blood/issues/2264)).
 
 By default, generation fails if an operation requires an unsupported feature, such as
