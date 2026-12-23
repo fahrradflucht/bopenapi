@@ -83,7 +83,7 @@ let stored = photos.upload_photo("mia", .ImageJpeg, bytes)?
 The whole body is held in memory, because `http.ClientBody` can't stream.
 
 Responses stop at 8 MiB: a larger one fails with `ResponseError.BodyTooLarge`, and a generated operation
-has no setting to raise that. For large downloads, build the URL with the generated `Url` and read the
+has no setting to raise that ([anomalyco/blood#2503](https://github.com/anomalyco/blood/issues/2503)). For large downloads, build the URL with the generated `Url` and read the
 response in pieces:
 
 ```blood
@@ -101,6 +101,21 @@ fn download(url: str) needs { http.Client } fails { http.ClientError } {
 }
 
 download("${BASE_URL}${QuotesApi.Url {}.get_quote_pdf(id)}")?
+```
+
+A request may take 60 seconds in total, which a large upload can exceed. To change that, provide this layer
+instead of `http.Call.FromClient`:
+
+```blood
+layer SlowCalls: http.Call needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        http.Client.open(req.clone().with_timeout(.streaming()))?
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } { http.Client.close_body(move handle)? }
+}
 ```
 
 ### Errors
