@@ -5,8 +5,17 @@ and 3.1 documents in YAML or JSON.
 
 ## Install
 
-With Blood 0.0.20 and Clang 16 or newer installed, build the CLI from the repository root
-and put the resulting binary on your `PATH`.
+Download the binary for `macos-arm64`, `linux-x86_64` or `linux-arm64` and put it on your
+`PATH`.
+
+```sh
+curl -fsSL https://github.com/fahrradflucht/bopenapi/releases/latest/download/bopenapi-linux-x86_64.tar.gz | tar -xz bopenapi
+```
+
+The binaries need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12) and, on
+x86-64, a CPU with AVX2.
+
+Or build it from the repository root with Blood 0.0.20 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
