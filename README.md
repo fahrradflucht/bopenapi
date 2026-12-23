@@ -65,8 +65,9 @@ Also good to know:
 - `readOnly` and `writeOnly` are ignored.
 - A tag with many operations is split into `PetsApi`, `PetsApi2` and so on, because the derive can nest
   at most 512 levels. Adding an operation can move later ones to the next service.
-- Blood 0.0.19 wrongly rejects types nested about 25 levels deep through `Vec` (`linear_not_consumed`).
-  Stripe's document hits this, so its output does not compile.
+- Blood 0.0.19 rejects a chain of 22 or more types nested through `Vec` with a misleading
+  `linear_not_consumed` error ([anomalyco/blood#2264](https://github.com/anomalyco/blood/issues/2264)).
+  Stripe's output does not compile, and this appears to be why.
 
 ## Development
 
