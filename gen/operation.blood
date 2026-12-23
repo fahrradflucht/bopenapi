@@ -350,10 +350,12 @@ priv fn tag_doc(doc: yaml.Doc, root: yaml.NodeId, tag: str) -> str {
     ""
 }
 
-priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId) -> Vec<Service> {
+priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut servers: Vec<Server>) -> Vec<Service> {
     let services: Vec<Service> = []
     let op_names: Vec<Names> = []
     let by_tag: Map<str, u64> = Map.new()
+    let labels = new_names()
+    let main_url = base_url(doc, root)
     let .Some(paths) = child(doc, root, "paths") else { return services }
     for entry in entries(doc, paths) {
         let at = under("#/paths", entry.key)
@@ -365,15 +367,24 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId) -> Vec<S
             let op = Target { node, at: "${path_item.at}/${method}" }
             let tags = list_at(doc, node, "tags")
             let tag = if tags.is_empty() { "default" } else { doc.as_str(tags[0]) ?? "default" }
-            if !by_tag.contains(tag) {
-                by_tag.insert(tag.clone(), services.len())
-                let name = claim_name(mut lo.names, "${pascal(tag)}Api")
-                services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [] })
+            let own = own_server(doc, root, path_item.node, node)
+            let group = "${tag}\n${own}"
+            if !by_tag.contains(group) {
+                by_tag.insert(group.clone(), services.len())
+                let label = ""
+                let server: Option<u64> = .None
+                if !own.is_empty() {
+                    let i = server_at(mut servers, mut labels, own, main_url)
+                    label = servers[i].label.clone()
+                    server = .Some(i)
+                }
+                let name = claim_name(mut lo.names, "${pascal(tag)}${label}Api")
+                services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [], server })
                 let reserved = new_names()
                 for word in TAKEN_OPERATIONS { reserve_name(mut reserved, word) }
                 op_names.push(reserved)
             }
-            let at_service = by_tag.lookup(tag) ?? 0
+            let at_service = by_tag.lookup(group) ?? 0
             let wanted = snake(text_at(doc, node, "operationId") ?? "${method} ${entry.key}")
             if is_keyword(wanted) || TAKEN_OPERATIONS_TEXT.contains(" ${wanted} ") { wanted = "${wanted}_op" }
             wanted = claim_name(mut op_names[at_service], wanted)
@@ -408,17 +419,4 @@ priv fn split_service(mut names: Names, service: Service, mut out: Vec<Service>)
         part.operations.push(op.clone())
     }
     if part.operations.len() > 0 { out.push(part) }
-}
-
-/// The first server's URL with default variables filled in, or empty when it is relative.
-priv fn base_url(doc: yaml.Doc, root: yaml.NodeId) -> str {
-    let servers = list_at(doc, root, "servers")
-    if servers.is_empty() { return "" }
-    let url = text_at(doc, servers[0], "url") ?? ""
-    if child(doc, servers[0], "variables") is .Some(variables) {
-        for entry in entries(doc, variables) {
-            url = url.replace("{${entry.key}}", text_at(doc, entry.node, "default") ?? "")
-        }
-    }
-    if url.starts_with("https://") || url.starts_with("http://") { url } else { "" }
 }

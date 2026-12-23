@@ -47,14 +47,15 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     reserve_name(mut names, "NumberParam")
     let lo = Lower { refs: Map.new(), merged: Map.new(), component_names: Map.new(), names, skip_unsupported: options.skip_unsupported }
     lower_components(doc, mut lo, root)
-    let services = lower_services(doc, mut lo, root)
+    let servers: Vec<Server> = []
+    let services = lower_services(doc, mut lo, root, mut servers)
     let title = ""
     if child(doc, root, "info") is .Some(info) { title = first_paragraph(text_at(doc, info, "title") ?? "") }
 
     for d in lo.diags {
         if d.severity is .Error { return Generated { source: .None, source_sha256: sha, diagnostics: lo.diags } }
     }
-    let model = Model { title, base_url: base_url(doc, root), decls: std.mem.take(mut lo.decls), services }
+    let model = Model { title, base_url: base_url(doc, root), decls: std.mem.take(mut lo.decls), services, servers }
     mark_reachable(mut model)
     set_tags(mut model)
     box_inline_types(mut model, mut lo.names)

@@ -1,0 +1,61 @@
+/// Which server an operation belongs to. A generated client has one base URL, so operations with a
+/// server of their own go to a service of their own.
+namespace bopenapi.gen
+
+/// The URL of the first server listed at `node`, with default variables filled in. Empty when none
+/// is listed or it is relative.
+priv fn base_url(doc: yaml.Doc, node: yaml.NodeId) -> str {
+    let servers = list_at(doc, node, "servers")
+    if servers.is_empty() { return "" }
+    let url = server_url(doc, servers[0])
+    if url.starts_with("https://") || url.starts_with("http://") { url } else { "" }
+}
+
+priv fn server_url(doc: yaml.Doc, server: yaml.NodeId) -> str {
+    let url = text_at(doc, server, "url") ?? ""
+    if child(doc, server, "variables") is .Some(variables) {
+        for entry in entries(doc, variables) {
+            url = url.replace("{${entry.key}}", text_at(doc, entry.node, "default") ?? "")
+        }
+    }
+    if url.ends_with("/") { url[..url.len() - 1].clone() } else { url }
+}
+
+/// The server of an operation if it isn't the document's: its own, or else the one of its path.
+priv fn own_server(doc: yaml.Doc, root: yaml.NodeId, path_item: yaml.NodeId, op: yaml.NodeId) -> str {
+    let holder = if list_at(doc, op, "servers").len() > 0 { op } else { path_item }
+    let own = list_at(doc, holder, "servers")
+    if own.is_empty() { return "" }
+    let main = list_at(doc, root, "servers")
+    let main_url = if main.is_empty() { "" } else { server_url(doc, main[0]) }
+    for server in own { if server_url(doc, server) == main_url { return "" } }
+    server_url(doc, own[0])
+}
+
+/// `uploads.example.com` and `/v2` for `https://uploads.example.com/v2`.
+priv fn split_url(url: str) -> (str, str) {
+    let scheme = url.find("://") ?? return ("", url.clone())
+    let rest: str = url[scheme + 3..].clone()
+    let end = rest.find("/") ?? rest.len()
+    (rest[..end].clone(), rest[end..].clone())
+}
+
+/// What tells `url` apart from the main server: `Uploads` for `uploads.example.com`, or the path
+/// when the host is the same.
+priv fn server_label(url: str, main_url: str) -> str {
+    let (host, path) = split_url(url)
+    let (main_host, _main_path) = split_url(main_url)
+    if host == main_host || host.is_empty() { return pascal(path) }
+    for label in host.split(".") { if label != "api" && label != "www" { return pascal(label) } }
+    pascal(host)
+}
+
+/// The entry for `url` in `servers`, added when it is new.
+priv fn server_at(mut servers: Vec<Server>, mut names: Names, url: str, main_url: str) -> u64 {
+    for i in 0..servers.len() { if servers[i].url == url { return i } }
+    let label = claim_name(mut names, server_label(url, main_url))
+    let is_absolute = url.starts_with("https://") || url.starts_with("http://")
+    let constant = if is_absolute { "${std.text.ascii_upper_str(snake(label))}_BASE_URL" } else { "" }
+    servers.push(Server { url: url.clone(), label, constant })
+    servers.len() - 1
+}

@@ -117,12 +117,24 @@ priv struct Operation {
     priv errors: Vec<ErrorCase>,
 }
 
+/// A server that only some operations use.
+@derive(Eq, Show)
+priv struct Server {
+    priv url: str,
+    /// Goes into the names of its services.
+    priv label: str,
+    /// The constant that holds the URL; empty when the URL is relative.
+    priv constant: str,
+}
+
 @derive(Eq, Show)
 priv struct Service {
     priv tag: str,
     priv name: str,
     priv doc: str,
     priv operations: Vec<Operation>,
+    /// Its place in [[Model]]`.servers`, unless it uses the document's server.
+    priv server: Option<u64> = .None,
 }
 
 @derive(Eq, Show)
@@ -131,4 +143,5 @@ priv struct Model {
     priv base_url: str,
     priv decls: Vec<Decl>,
     priv services: Vec<Service>,
+    priv servers: Vec<Server> = [],
 }

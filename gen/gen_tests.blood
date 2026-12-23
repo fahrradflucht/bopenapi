@@ -214,6 +214,35 @@ test "an empty optional form body is ignored" {
     assert source.contains("fn a()")
 }
 
+test "operations on another server get their own service and constant" {
+    let op = "responses: { '204': { description: d } }"
+    let own = "servers: [ { url: 'https://uploads.x.com/' } ]"
+    let source = source_of("""
+servers: [ { url: 'https://api.x.com/v1' } ]
+paths:
+  /a:
+    get: { tags: [repos], operationId: a, $${op} }
+    post: { tags: [repos], operationId: b, $${own}, $${op} }
+  /b:
+    servers: [ { url: 'https://api.x.com/v2' } ]
+    get: { tags: [repos], operationId: c, $${op} }
+    put: { tags: [repos], operationId: d, servers: [ { url: 'https://api.x.com/{v}', variables: { v: { default: v1 } } } ], $${op} }
+  /c:
+    servers: [ { url: /files } ]
+    get: { tags: [other], operationId: e, $${op} }
+""".replace("$${op}", op).replace("$${own}", own))
+    assert source.contains("pub const UPLOADS_BASE_URL: str = \"https://uploads.x.com\"")
+    assert source.contains("pub const V2_BASE_URL: str = \"https://api.x.com/v2\"")
+    assert source.contains("pass `UPLOADS_BASE_URL` as `base`.\n@derive(http.Api)\npub service ReposUploadsApi {")
+    assert source.contains("pub service ReposV2Api {")
+    assert source.contains("/// Operations on another server are in `ReposUploadsApi`, `ReposV2Api`.")
+    assert source.contains("pub service OtherFilesApi {")
+    assert !source.contains("FILES_BASE_URL")
+    // `d` names the document's own server, so it stays.
+    let main = source[source.find("pub service ReposApi {") ?? 0..].clone()
+    assert main[..main.find("\n}") ?? 0].contains("fn d()")
+}
+
 test "a service too large for the derive is split by levels, not by operations" {
     let body = "paths:\n"
     for i in 0..170u64 { body.push("  /r${i}:\n    get: { tags: [big], operationId: 'op ${i}', responses: { '204': { description: d } } }\n") }

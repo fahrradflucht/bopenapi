@@ -33,6 +33,10 @@ provide { http.Client.Host, http.Call.FromClient } {
 For a bearer token, add the layer `http.Client.Bearer(token)`. Security schemes are not generated.
 `examples/petstore` has a document, its output and tests that call it.
 
+Operations with a server of their own get a separate service and constant, because a client has one base
+URL. For GitHub's `https://uploads.github.com` that is
+`ReposUploadsApi.Client { base: UPLOADS_BASE_URL }`.
+
 ## How schemas map
 
 | OpenAPI | Blood |
