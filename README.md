@@ -40,9 +40,11 @@ For a bearer token, add the layer `http.Client.Bearer(token)`. Security schemes 
 | Optional or nullable property | `Option<T>` |
 | Optional *and* nullable, in a request | `Option<Option<T>>`: `.None` omits it, `.Some(.None)` sends `null` |
 | String `enum` | An enum with an `Unrecognized` variant, so new values don't break decoding |
-| `oneOf`/`anyOf` with a discriminator, distinct constants or distinct JSON kinds | An enum, also with `Unrecognized` |
+| `oneOf`/`anyOf` with a discriminator, a property whose `enum`/`const` values differ, or distinct JSON kinds | An enum, also with `Unrecognized` |
 | Any other union | `std.json.Value`, with a warning |
-| `allOf` | One struct with all properties |
+| `allOf` | One struct with all properties. One defined several times gets the type that fits every definition |
+| A union inside `allOf`, or next to `properties` | An enum whose members all have the shared properties |
+| `allOf` parts that contradict each other | `std.json.Value`, with a warning |
 | Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
 | Successful responses that differ | `http.Response`, undecoded, with a warning |
 

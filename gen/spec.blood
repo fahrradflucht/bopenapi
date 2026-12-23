@@ -131,7 +131,8 @@ priv fn deref(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Target fails { BadRe
         }
         here = Target { node: next, at: pointer }
     }
-    fail BadRef { message: "the reference never reaches a definition" }
+    fail BadRef { message: "the reference never reaches a definition", endless: true }
 }
 
-priv struct BadRef { priv message: str }
+/// `endless` means that everything exists, but it never ends.
+priv struct BadRef { priv message: str, priv endless: bool = false }

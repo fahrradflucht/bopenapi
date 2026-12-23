@@ -45,7 +45,7 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     let names = new_names()
     for word in TAKEN_TYPES { reserve_name(mut names, word) }
     reserve_name(mut names, "NumberParam")
-    let lo = Lower { refs: Map.new(), component_names: Map.new(), names, skip_unsupported: options.skip_unsupported }
+    let lo = Lower { refs: Map.new(), merged: Map.new(), component_names: Map.new(), names, skip_unsupported: options.skip_unsupported }
     lower_components(doc, mut lo, root)
     let services = lower_services(doc, mut lo, root)
     let title = ""

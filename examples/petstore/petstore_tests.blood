@@ -20,6 +20,15 @@ test "an unknown union member survives a round trip" {
     assert std.json.encode(emu) == r#"{"petType":"emu","legs":2}"#
 }
 
+test "a union in allOf has the shared properties in every member" {
+    let text = r#"{"id":"p1","state":"open","method":"giro","iban":"DE00"}"#
+    let paid = std.json.decode<Payment>(text)?
+    assert paid is .BankOrGiro(by_bank) && by_bank.id == "p1" && by_bank.method == .Giro && by_bank.state == .Open
+    assert std.json.encode(paid) == text
+    let card = Payment.Card(PaymentCard { id: "p2", state: .Settled, card: "4242" })
+    assert std.json.encode(card) == r#"{"id":"p2","state":"settled","method":"card","card":"4242"}"#
+}
+
 test "an unknown enum value survives a round trip" {
     let status = std.json.decode<Status>("\"sold\"")?
     assert status == .Unrecognized("sold")

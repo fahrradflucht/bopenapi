@@ -1,0 +1,175 @@
+/// Lowers schemas that must all hold into one type.
+namespace bopenapi.gen
+
+/// The type of the values that satisfy every one of `parts`; `Maybe` when `null` does too.
+priv fn lower_parts(doc: yaml.Doc, mut lo: Lower, parts: Vec<Part>, at: str, hint: Hint) -> Type {
+    let kept = reduced(doc, parts)
+    let ty: Type = if kept.len() == 1 && kept[0].take is .All {
+        lower_type(doc, mut lo, kept[0].node, kept[0].at, hint)
+    } else {
+        merge_parts(doc, mut lo, kept, at, hint)
+    }
+    if parts.len() == 1 { return ty }
+    let plain = match ty { .Maybe(inner) => inner.get(), other => other.clone() }
+    if common_nullness(doc, parts, 0) is .Allowed && !(plain is .Json) { return .Maybe(Box.new(plain)) }
+    plain
+}
+
+/// The type of a schema with an `allOf`, or with a union next to other keywords.
+priv fn lower_combined(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
+    let parts = split(doc, node, at)
+    if !hint.fixed { return lower_parts(doc, mut lo, parts, at, hint) }
+    // A component keeps its own name, unless all it does is refer to another one.
+    let others = [part.clone() for part in parts if part.take is .All]
+    let solid = list_at(doc, node, "allOf")
+    if others.len() == 1 && solid.len() == 1 {
+        let adds = false
+        for part in parts {
+            let seen: Set<str> = Set.new()
+            if !(part.take is .All) && !implies(doc, others, part, mut seen, 0) { adds = true }
+        }
+        if !adds { return lower_type(doc, mut lo, others[0].node, others[0].at, hint) }
+    }
+    merge_parts(doc, mut lo, parts, at, hint)
+}
+
+priv fn merge_parts(doc: yaml.Doc, mut lo: Lower, parts: Vec<Part>, at: str, hint: Hint) -> Type {
+    let key = parts_key(doc, parts)
+    // Lists of one are left alone: their types are named after the place that uses them.
+    if !hint.fixed && parts.len() > 1 && lo.merged.lookup(key) is .Some(known) { return known }
+    if lo.depth >= MAX_SCHEMA_DEPTH { return some_json(mut lo, at, "the schema is nested too deeply") }
+    lo.depth += 1
+    let ty = merge_atoms(doc, mut lo, parts, at, hint)
+    lo.depth -= 1
+    lo.merged.insert(key, ty.clone())
+    ty
+}
+
+priv fn contradiction(mut lo: Lower, at: str, what: str) -> Type {
+    some_json(mut lo, at, "the schemas that must all hold here contradict each other (${what})")
+}
+
+priv fn merge_atoms(doc: yaml.Doc, mut lo: Lower, parts: Vec<Part>, at: str, hint: Hint) -> Type {
+    let atoms = try { atoms_of(doc, parts)? } catch {
+        BadRef { message, endless } => {
+            if endless { return some_json(mut lo, at, message) }
+            refuse(mut lo, at, message)
+            return .Json
+        }
+    }
+    if atoms.unions.len() > 1 { return some_json(mut lo, at, "it combines several unions") }
+    if atoms.unions.len() == 1 { return distribute(doc, mut lo, atoms.own, atoms.unions[0], at, hint) }
+    if clash_of(doc, atoms.own) is .Some(what) { return contradiction(mut lo, at, what) }
+
+    let types = common_types(doc, atoms.own) ?? []
+    let about = parts_summary(doc, parts)
+    if common_choices(doc, atoms.own) is .Some(choices) {
+        return lower_choices(doc, mut lo, format_node(doc, atoms.own), at, hint, types, choices, about)
+    }
+    if types.is_empty() { return .Json }
+    if types.len() > 1 { return some_json(mut lo, at, "it accepts several types (${std.text.join(types, ", ")})") }
+    if types[0] == "array" {
+        let items = parts_at(doc, atoms.own, "items")
+        if items.is_empty() { return .List(Box.new(Type.Json)) }
+        return .List(Box.new(lower_parts(doc, mut lo, items, "${at}/items", Hint { name: "${hint.name}Item" })))
+    }
+    if types[0] != "object" { return lower_scalar(doc, mut lo, format_node(doc, atoms.own), at, types[0]) }
+
+    let shape = shape_from(doc, atoms.own)
+    if shape.props.is_empty() {
+        let extra = parts_at(doc, atoms.own, "additionalProperties")
+        if extra.is_empty() { return .Dict(Box.new(Type.Json)) }
+        let value = lower_parts(doc, mut lo, extra, "${at}/additionalProperties", Hint { name: "${hint.name}Value" })
+        return .Dict(Box.new(value))
+    }
+    for i in 0..shape.props.len() {
+        if hint.shared.contains(parts_key(doc, shape.props[i].parts)) { shape.props[i].union = hint.union.clone() }
+    }
+    let inline_open = false
+    let subtyped = false
+    for part in parts {
+        if child(doc, part.node, "additionalProperties") is .Some(extra) {
+            if is_map(doc, extra) || doc.as_str(extra) == .Some("true") { inline_open = true }
+        }
+        if has(doc, part.node, "discriminator") && union_members(doc, part.node, "").is_empty() { subtyped = true }
+    }
+    declare_struct(mut lo, at, hint, about, inline_open, subtyped, move shape)
+}
+
+/// The atom that decides how wide an integer is.
+priv fn format_node(doc: yaml.Doc, own: Vec<Part>) -> yaml.NodeId {
+    for atom in own { if has(doc, atom.node, "format") { return atom.node } }
+    own[0].node
+}
+
+/// Prefers what the later definitions say.
+priv fn parts_summary(doc: yaml.Doc, parts: Vec<Part>) -> str {
+    let found = ""
+    for part in parts {
+        let text = summary_of(doc, part.node)
+        if !text.is_empty() { found = text }
+    }
+    found
+}
+
+/// Why no value can satisfy all atoms, if that is plain to see.
+priv fn clash_of(doc: yaml.Doc, own: Vec<Part>) -> Option<str> {
+    for atom in own { if is_null_schema(doc, atom.node) { return .Some("one accepts only `null`") } }
+    let types = common_types(doc, own)
+    if types is .Some(left) && left.is_empty() {
+        let all: Vec<str> = []
+        for atom in own { for name in types_of(doc, atom.node) { if !all.contains(name) { all.push(name.clone()) } } }
+        return .Some("types ${std.text.join(all, ", ")}")
+    }
+    let .Some(choices) = common_choices(doc, own) else { return .None }
+    if choices.is_empty() { return .Some("their `enum`s share no value") }
+    let kinds = types ?? []
+    if own.len() > 1 && kinds.len() == 1 && kinds[0] != "string" && all_text(doc, choices) {
+        return .Some("type ${kinds[0]}, but text values")
+    }
+    .None
+}
+
+/// Whether a value can satisfy all parts. Looks at required properties, but no deeper.
+priv fn is_possible(doc: yaml.Doc, parts: Vec<Part>) -> bool {
+    let atoms = atoms_of(doc, parts) ?? return true
+    if clash_of(doc, atoms.own).is_some() { return false }
+    let shape = shape_from(doc, atoms.own)
+    for prop in shape.props {
+        if prop.parts.len() < 2 || !requires_prop(shape, prop.key) { continue }
+        let inner = atoms_of(doc, prop.parts) ?? continue
+        if clash_of(doc, inner.own).is_some() && !(common_nullness(doc, prop.parts, 0) is .Allowed) { return false }
+    }
+    true
+}
+
+/// Gives every member of `union` the `shared` parts: `A and (B or C)` is `(A and B) or (A and C)`.
+priv fn distribute(doc: yaml.Doc, mut lo: Lower, shared: Vec<Part>, union: Part, at: str, hint: Hint) -> Type {
+    let lists_in = [key.clone() for key in ["oneOf", "anyOf"] if list_at(doc, union.node, key).len() > 0]
+    if lists_in.len() != 1 { return some_json(mut lo, at, "it combines `oneOf` with `anyOf`") }
+    let key = lists_in[0].clone()
+    let listed = list_at(doc, union.node, key)
+    let same_for_all = [parts_key(doc, prop.parts) for prop in shape_from(doc, shared).props]
+    let members: Vec<Candidate> = []
+    for i in 0..listed.len() {
+        if is_null_schema(doc, listed[i]) { continue }
+        let place = "${union.at}/${key}/${i}"
+        let parts = shared.clone()
+        parts.push(Part { node: listed[i], at: place.clone() })
+        if !is_possible(doc, parts) { continue }
+        members.push(Candidate { kind: parts_kind(doc, parts), parts, at: place, shared: same_for_all.clone() })
+    }
+    if members.is_empty() { return contradiction(mut lo, at, "no member of the union fits") }
+    if members.len() == 1 { return lower_parts(doc, mut lo, members[0].parts, at, hint) }
+    lower_union(doc, mut lo, union.node, at, hint, move members)
+}
+
+/// The one JSON kind that satisfies all parts, if that is certain.
+priv fn parts_kind(doc: yaml.Doc, parts: Vec<Part>) -> JsonKind {
+    if parts.len() == 1 { return kind_of(doc, parts[0].node) }
+    let atoms = atoms_of(doc, parts) ?? return .Unknown
+    if atoms.unions.len() > 0 || common_nullness(doc, parts, 0) is .Allowed { return .Unknown }
+    let types = common_types(doc, atoms.own) ?? []
+    if types.len() == 1 { return kind_named(types[0]) }
+    .Unknown
+}

@@ -100,9 +100,11 @@ test "3.1 null types and nullable unions become options" {
     assert source.contains("pub c: Option<i64>,")
 }
 
-test "conflicting allOf parts are reported" {
+test "allOf parts that contradict each other are reported" {
     let made = run_on("components:\n  schemas:\n    A:\n      allOf:\n        - { type: object, properties: { x: { type: string } } }\n        - { type: object, properties: { x: { type: integer } } }\n", false)
-    assert messages(made).contains("defines `x` in different ways")
+    assert messages(made).contains("#/components/schemas/A/allOf/0/properties/x: the schemas")
+    assert messages(made).contains("contradict each other (types string, integer)")
+    assert made.source is .Some(source) && source.contains("pub x: Option<std.json.Value>,")
 }
 
 test "two types that contain each other are boxed once" {
@@ -172,4 +174,144 @@ test "a service too large for the derive is split by levels, not by operations" 
     assert source.contains("pub service BigApi {")
     assert source.contains("pub service BigApi2 {")
     assert !source.contains("pub service BigApi3 {")
+}
+
+/// Schemas under `components/schemas`, given as YAML indented by four spaces.
+priv fn schemas(body: str) -> str { "components:\n  schemas:\n${body}" }
+
+test "a property defined twice keeps what both definitions say" {
+    let made = run_on(schemas("""
+    Issue:
+      allOf:
+        - type: object
+          properties:
+            state: { type: string, enum: [open, closed, draft] }
+            license: { type: object, nullable: true }
+            count: { type: number }
+            tags: { type: array, items: {} }
+        - type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [closed, open] }
+            license: { type: object, properties: { key: { type: string } } }
+            count: { type: integer }
+            tags: { type: array, items: { type: string } }
+"""), false)
+    assert messages(made) == ""
+    let .Some(source) = made.source else { fail std.NotFound {} }
+    assert source.contains("pub state: IssueState,")
+    assert !source.contains("Draft")
+    assert source.contains("pub license: Option<IssueLicense>,")
+    assert source.contains("pub key: Option<str>,")
+    assert source.contains("pub count: Option<i64>,")
+    assert source.contains("pub tags: Option<Vec<str>>,")
+}
+
+test "the order of the definitions does not matter" {
+    let narrow = "{ type: object, properties: { x: { type: string, enum: [a] } } }"
+    let wide = "{ type: object, properties: { x: { type: string, nullable: true } } }"
+    let one = source_of(schemas("    A: { allOf: [ ${narrow}, ${wide} ] }\n"))
+    let two = source_of(schemas("    A: { allOf: [ ${wide}, ${narrow} ] }\n"))
+    assert one.contains("pub x: Option<AX>,")
+    assert two.contains("pub x: Option<AX>,")
+}
+
+test "a definition that adds nothing does not hide a named type" {
+    let source = source_of(schemas("""
+    User: { type: object, required: [id], properties: { id: { type: integer }, name: { type: string } } }
+    Issue:
+      allOf:
+        - { type: object, properties: { owner: { $$ref: '#/components/schemas/User' } } }
+        - { type: object, properties: { owner: { type: object, properties: { id: { type: number } } } } }
+"""))
+    assert source.contains("pub owner: Option<User>,")
+    assert !source.contains("IssueOwner")
+}
+
+test "merging recursive schemas ends" {
+    let source = source_of(schemas("""
+    A: { type: object, properties: { next: { $$ref: '#/components/schemas/A' }, a: { type: string } } }
+    B: { type: object, properties: { next: { $$ref: '#/components/schemas/B' }, b: { type: string } } }
+    C: { allOf: [ { $$ref: '#/components/schemas/A' }, { $$ref: '#/components/schemas/B' } ] }
+    D: { allOf: [ { $$ref: '#/components/schemas/D' }, { type: object, properties: { d: { type: string } } } ] }
+"""))
+    // `C.next` must be both an A and a B, which is what C is.
+    assert source.contains("pub next: Option<BoxedC>,")
+    assert !source.contains("pub struct CNext {")
+}
+
+priv const PAYMENT: str = """
+    Payment:
+      allOf:
+        - type: object
+          required: [id]
+          properties: { id: { type: string } }
+        - oneOf:
+            - { required: [card], properties: { kind: { const: card }, card: { type: string } } }
+            - { required: [iban], properties: { kind: { const: bank }, iban: { type: string } } }
+"""
+
+test "a union in allOf passes the shared properties to every member" {
+    let made = run_on(schemas(PAYMENT), false)
+    assert messages(made) == ""
+    let .Some(source) = made.source else { fail std.NotFound {} }
+    assert source.contains("pub enum Payment {")
+    assert source.contains("pub struct PaymentCard {")
+    assert source.contains("pub struct PaymentBank {")
+    assert source.contains("pub card: str,")
+    assert source.contains("pub iban: str,")
+    assert source.split("pub id: str,").len() == 3
+}
+
+test "members of a union use one type for a property they share" {
+    let source = source_of(schemas("""
+    P:
+      type: object
+      properties: { state: { type: string, enum: [on, off] } }
+      oneOf:
+        - { properties: { kind: { const: a } } }
+        - { properties: { kind: { const: b } } }
+"""))
+    assert source.split("pub state: Option<PState>,").len() == 3
+    assert source.split("pub enum PState {").len() == 2
+}
+
+test "properties next to oneOf are shared too, and rule members out" {
+    let body = """
+      type: object
+      required: [kind]
+      properties: { kind: { type: string, enum: [a, b] }, id: { type: string } }
+      oneOf:
+        - { required: [kind], properties: { kind: { const: a }, x: { type: string } } }
+        - { required: [kind], properties: { kind: { const: b }, y: { type: string } } }
+        - { required: [kind], properties: { kind: { const: c }, z: { type: string } } }
+"""
+    let source = source_of(schemas("    P:\n${body}"))
+    assert source.contains("pub enum P {")
+    assert source.contains("pub x: Option<str>,")
+    assert source.contains("pub y: Option<str>,")
+    assert !source.contains("pub z:")
+}
+
+test "a member may have several discriminator values if no other member shares them" {
+    let run = "{ type: object, properties: { name: { type: string } }, required: [name], discriminator: { propertyName: status }"
+    let done = "{ required: [status], properties: { status: { enum: [completed] } } }"
+    let made = run_on(schemas("    Run: ${run}, oneOf: [ ${done}, { properties: { status: { enum: [queued, in_progress] } } } ] }\n"), false)
+    assert messages(made) == ""
+    assert made.source is .Some(source) && source.contains("pub struct RunCompleted {")
+        && source.contains("pub struct RunQueuedOrInProgress {")
+    let shared = run_on(schemas("    Run: ${run}, oneOf: [ ${done}, { properties: { status: { enum: [queued, completed] } } } ] }\n"), false)
+    assert messages(shared).contains("with its own value")
+}
+
+test "a union whose members can't be told apart stays JSON" {
+    let made = run_on(schemas("""
+    P:
+      allOf:
+        - { type: object, properties: { id: { type: string } } }
+        - oneOf:
+            - { type: object, properties: { x: { type: string } } }
+            - { type: object, properties: { y: { type: string } } }
+"""), false)
+    assert messages(made).contains("nothing tells the members of this union apart")
 }

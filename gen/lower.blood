@@ -4,14 +4,23 @@ namespace bopenapi.gen
 priv const MAX_SCHEMA_DEPTH: u64 = 64
 
 /// The name a schema gets if it needs a type of its own. `fixed` names already belong to it.
-priv struct Hint { priv name: str, priv fixed: bool = false }
+priv struct Hint {
+    priv name: str,
+    priv fixed: bool = false,
+    /// The union this is a member of, and the properties all of its members have: [[parts_key]]s.
+    priv union: str = "",
+    priv shared: Vec<str> = [],
+}
 
 /// One possible shape of a union.
 priv struct Candidate {
-    priv node: yaml.NodeId,
+    /// What its values must satisfy; the last part is the member as the union lists it.
+    priv parts: Vec<Part>,
     priv at: str,
     priv kind: JsonKind,
     priv tags: Vec<str> = [],
+    /// Properties that every member of the union has: [[parts_key]]s.
+    priv shared: Vec<str> = [],
 }
 
 /// How to lower the body of a registered type. Bodies wait in a queue, so types may refer to
@@ -25,6 +34,8 @@ priv struct Lower {
     priv queue: Vec<Pending> = [],
     /// Types of `$$ref` targets already seen.
     priv refs: Map<str, Type>,
+    /// Types of part lists already merged, by [[parts_key]].
+    priv merged: Map<str, Type>,
     /// `$$ref` targets being lowered right now.
     priv active: Vec<str> = [],
     priv component_names: Map<str, str>,

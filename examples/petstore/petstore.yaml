@@ -111,6 +111,22 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    Payment:
+      description: How an adoption fee was paid.
+      allOf:
+        - type: object
+          required: [id, state]
+          properties:
+            id: { type: string }
+            state: { type: string, enum: [open, settled, draft] }
+        - type: object
+          properties:
+            state: { type: string, enum: [settled, open] }
+        - oneOf:
+            - required: [method, card]
+              properties: { method: { const: card }, card: { type: string } }
+            - required: [method, iban]
+              properties: { method: { enum: [bank, giro] }, iban: { type: string } }
     Error:
       type: object
       required: [code, message]

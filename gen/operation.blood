@@ -196,7 +196,7 @@ priv fn is_empty_body(doc: yaml.Doc, body: yaml.NodeId) -> bool {
     if is_true(doc, body, "required") { return false }
     for entry in entries(doc, content) {
         let .Some(schema) = child(doc, entry.node, "schema") else { return false }
-        let shape = shape_of(doc, schema, "", 0) ?? return false
+        let shape = shape_of(doc, [Part { node: schema, at: "" }]) ?? return false
         if shape.props.len() > 0 || shape.open || !types_of(doc, schema).contains("object") { return false }
     }
     true

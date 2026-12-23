@@ -32,6 +32,9 @@ priv fn is_nullable(doc: yaml.Doc, node: yaml.NodeId) -> bool {
     false
 }
 
+/// A union member with more discriminator values than this is named after the first one.
+priv const MAX_TAGS_IN_NAME: u64 = 3
+
 priv const RESTRICTING_KEYS: str = " required description title not example examples deprecated "
 
 /// Whether a schema only restricts its siblings, as in `anyOf: [{required: [a]}, {required: [b]}]`.
@@ -45,13 +48,14 @@ priv fn only_restricts(doc: yaml.Doc, node: yaml.NodeId) -> bool {
 }
 
 /// The members of `oneOf` or `anyOf` that describe a shape of their own.
-priv fn union_members(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Vec<Candidate> {
-    let out: Vec<Candidate> = []
+priv fn union_members(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Vec<Part> {
+    let out: Vec<Part> = []
     for key in ["oneOf", "anyOf"] {
         let members = list_at(doc, node, key)
         for i in 0..members.len() {
             if only_restricts(doc, members[i]) || is_null_schema(doc, members[i]) { continue }
-            out.push(Candidate { node: members[i], at: "${at}/${key}/${i}", kind: kind_of(doc, members[i]) })
+            let place = "${at}/${key}/${i}"
+            out.push(Part { node: members[i], at: place })
         }
     }
     out
@@ -140,18 +144,24 @@ priv fn lower_core(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hin
     if !is_map(doc, node) { return .Json }
     let types = types_of(doc, node)
     let choices = choices_of(doc, node)
-    if choices.len() > 0 { return lower_enum(doc, mut lo, node, at, hint, types, choices) }
+    if choices.len() > 0 && !has(doc, node, "allOf") {
+        return lower_choices(doc, mut lo, node, at, hint, types, choices, summary_of(doc, node))
+    }
 
     let members = union_members(doc, node, at)
     if members.len() > 0 {
-        if has(doc, node, "properties") || has(doc, node, "allOf") || (has(doc, node, "oneOf") && has(doc, node, "anyOf")) {
-            return some_json(mut lo, at, "it combines a union with other shapes")
+        for key in ["properties", "additionalProperties", "required", "allOf"] {
+            if has(doc, node, key) { return lower_combined(doc, mut lo, node, at, hint) }
+        }
+        if has(doc, node, "oneOf") && has(doc, node, "anyOf") {
+            return some_json(mut lo, at, "it combines `oneOf` with `anyOf`")
         }
         if members.len() == 1 { return lower_type(doc, mut lo, members[0].node, members[0].at, hint) }
-        return lower_union(doc, mut lo, node, at, hint, move members)
+        let candidates = [Candidate { parts: [m.clone()], at: m.at.clone(), kind: kind_of(doc, m.node) } for m in members]
+        return lower_union(doc, mut lo, node, at, hint, candidates)
     }
 
-    if has(doc, node, "allOf") { return lower_all_of(doc, mut lo, node, at, hint) }
+    if has(doc, node, "allOf") { return lower_combined(doc, mut lo, node, at, hint) }
     if types.len() > 1 { return some_json(mut lo, at, "it accepts several types (${std.text.join(types, ", ")})") }
     let kind = if types.len() == 1 { types[0].clone() } else { "" }
     if kind == "array" || (kind.is_empty() && has(doc, node, "items")) {
@@ -160,7 +170,7 @@ priv fn lower_core(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hin
         return .List(Box.new(item))
     }
     if kind == "object" || (kind.is_empty() && (has(doc, node, "properties") || has(doc, node, "additionalProperties"))) {
-        return lower_object(doc, mut lo, node, at, hint)
+        return merge_parts(doc, mut lo, [Part { node, at: at.clone(), take: .Own }], at, hint)
     }
     lower_scalar(doc, mut lo, node, at, kind)
 }
@@ -180,8 +190,10 @@ priv fn lower_scalar(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, k
     .Json
 }
 
-priv fn lower_enum(
+/// The type of a value that is one of `choices`. `node` holds the `format`, if there is one.
+priv fn lower_choices(
     doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, types: Vec<str>, choices: Vec<yaml.NodeId>,
+    about: str,
 ) -> Type {
     let is_string = types.len() == 1 && types[0] == "string"
     if !is_string && !(types.is_empty() && all_text(doc, choices)) {
@@ -201,59 +213,35 @@ priv fn lower_enum(
         let name = claim_name(mut names, if wire.is_empty() { "Empty" } else { pascal(wire) })
         variants.push(Variant { name, wire })
     }
-    .Named(declare(mut lo, hint, summary_of(doc, node), .Enum(variants)))
+    .Named(declare(mut lo, hint, about, .Enum(variants)))
 }
 
-priv fn lower_object(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
-    let shape = try { shape_of(doc, node, at, 0)? } catch {
-        NotAnObject { reason } => return some_json(mut lo, at, reason)
-    }
-    if shape.props.len() > 0 { return declare_struct(doc, mut lo, node, at, hint, move shape) }
-    if child(doc, node, "additionalProperties") is .Some(extra) && is_map(doc, extra) {
-        let value = lower_type(doc, mut lo, extra, "${at}/additionalProperties", Hint { name: "${hint.name}Value" })
-        return .Dict(Box.new(value))
-    }
-    .Dict(Box.new(Type.Json))
-}
-
-priv fn lower_all_of(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
-    let parts = list_at(doc, node, "allOf")
-    let solid = [i for i in 0..parts.len() if !only_restricts(doc, parts[i])]
-    let adds_nothing = !has(doc, node, "properties") && !has(doc, node, "required") && solid.len() == parts.len()
-    if solid.len() == 1 && adds_nothing {
-        return lower_type(doc, mut lo, parts[solid[0]], "${at}/allOf/${solid[0]}", hint)
-    }
-    let shape = try { shape_of(doc, node, at, 0)? } catch {
-        NotAnObject { reason } => return some_json(mut lo, at, "its `allOf` can't be merged: ${reason}")
-    }
-    if shape.props.is_empty() { return .Dict(Box.new(Type.Json)) }
-    declare_struct(doc, mut lo, node, at, hint, move shape)
-}
-
+/// Registers a struct. `open` says that it allows undeclared properties, `subtyped` that it has a
+/// `discriminator`.
 priv fn declare_struct(
-    doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, move shape: Shape,
+    mut lo: Lower, at: str, hint: Hint, about: str, open: bool, subtyped: bool, move shape: Shape,
 ) -> Type {
-    for key in shape.conflicts { warn(mut lo, at, "`allOf` defines `${key}` in different ways; the last one is used") }
-    if shape.open && has(doc, node, "additionalProperties") {
-        warn(mut lo, at, "additional properties are dropped, because it also declares fixed ones")
-    }
-    if has(doc, node, "discriminator") {
-        warn(mut lo, at, "it has a `discriminator` but no `oneOf`, so fields of its subtypes are dropped")
-    }
-    let id = declare(mut lo, hint, summary_of(doc, node), .Pending)
+    if open { warn(mut lo, at, "additional properties are dropped, because it also declares fixed ones") }
+    if subtyped { warn(mut lo, at, "it has a `discriminator` but no `oneOf`, so fields of its subtypes are dropped") }
+    let id = declare(mut lo, hint, about, .Pending)
     lo.queue.push(Pending { id, at: at.clone(), plan: .Struct(shape) })
     .Named(id)
 }
 
-/// The single string a property can hold, if there is only one.
-priv fn fixed_text(doc: yaml.Doc, start: yaml.NodeId) -> Option<str> {
-    let target = deref(doc, start, "") ?? return .None
-    let choices = choices_of(doc, target.node)
-    if choices.len() != 1 || is_nullable(doc, target.node) { return .None }
-    let types = types_of(doc, target.node)
+/// The strings a property can hold, if it is limited to certain ones; otherwise empty.
+priv fn fixed_texts(doc: yaml.Doc, parts: Vec<Part>) -> Vec<str> {
+    let atoms = atoms_of(doc, parts) ?? return []
+    let choices = common_choices(doc, atoms.own) ?? return []
+    if common_nullness(doc, parts, 0) is .Allowed { return [] }
+    let types = common_types(doc, atoms.own) ?? []
     let is_string = types.len() == 1 && types[0] == "string"
-    if !is_string && !all_text(doc, choices) { return .None }
-    doc.as_str(choices[0])
+    if !is_string && !all_text(doc, choices) { return [] }
+    let out: Vec<str> = []
+    for choice in choices {
+        let text = doc.as_str(choice) ?? ""
+        if !out.contains(text) { out.push(text) }
+    }
+    out
 }
 
 /// Fills in each candidate's `tags` from the `discriminator`. False when one can't be told apart.
@@ -261,20 +249,22 @@ priv fn tag_from_discriminator(doc: yaml.Doc, node: yaml.NodeId, tag: str, mut m
     let mapping: Vec<Entry> = []
     if child(doc, node, "discriminator") is .Some(d) && child(doc, d, "mapping") is .Some(m) { mapping = entries(doc, m) }
     for i in 0..members.len() {
-        let shape = shape_of(doc, members[i].node, members[i].at, 0) ?? return false
+        let shape = shape_of(doc, members[i].parts) ?? return false
         let .Some(at) = find_prop(shape, tag) else { return false }
         let tags: Vec<str> = []
-        if text_at(doc, members[i].node, "$$ref") is .Some(pointer) {
+        if member_pointer(doc, members[i]) is .Some(pointer) {
             for entry in mapping {
                 let value = doc.as_str(entry.node) ?? ""
                 if value == pointer || "#/components/schemas/${value}" == pointer { tags.push(entry.key.clone()) }
             }
             if tags.is_empty() {
-                tags.push(fixed_text(doc, shape.props[at].node) ?? pointer_name(pointer))
+                tags = fixed_texts(doc, shape.props[at].parts)
+                if tags.is_empty() { tags.push(pointer_name(pointer)) }
             }
-        } else if fixed_text(doc, shape.props[at].node) is .Some(value) {
-            tags.push(value)
-        } else { return false }
+        } else {
+            tags = fixed_texts(doc, shape.props[at].parts)
+            if tags.is_empty() { return false }
+        }
         members[i].tags = tags
     }
     distinct_tags(members)
@@ -286,20 +276,32 @@ priv fn distinct_tags(members: Vec<Candidate>) -> bool {
     true
 }
 
-/// Finds a required property that holds a different fixed string in every member.
+/// The reference a union lists `member` by, if it isn't written inline.
+priv fn member_pointer(doc: yaml.Doc, member: Candidate) -> Option<str> {
+    text_at(doc, member.parts[member.parts.len() - 1].node, "$$ref")
+}
+
+/// Finds a property whose possible strings differ in every member, preferably a required one.
+/// Without a required one, a value that leaves it out ends up as `Unrecognized`.
 priv fn tag_from_constants(doc: yaml.Doc, mut members: Vec<Candidate>) -> str {
     let shapes: Vec<Shape> = []
-    for member in members { shapes.push(shape_of(doc, member.node, member.at, 0) ?? return "") }
+    for member in members { shapes.push(shape_of(doc, member.parts) ?? return "") }
+    let sure = constant_tag(doc, shapes, mut members, true)
+    if sure.is_empty() { constant_tag(doc, shapes, mut members, false) } else { sure }
+}
+
+priv fn constant_tag(doc: yaml.Doc, shapes: Vec<Shape>, mut members: Vec<Candidate>, required: bool) -> str {
     for prop in shapes[0].props {
-        let found: Vec<str> = []
+        let found: Vec<Vec<str>> = []
         for shape in shapes {
-            if !requires_prop(shape, prop.key) { break }
+            if required && !requires_prop(shape, prop.key) { break }
             let .Some(at) = find_prop(shape, prop.key) else { break }
-            let .Some(value) = fixed_text(doc, shape.props[at].node) else { break }
-            found.push(value)
+            let values = fixed_texts(doc, shape.props[at].parts)
+            if values.is_empty() { break }
+            found.push(values)
         }
         if found.len() != members.len() { continue }
-        for i in 0..members.len() { members[i].tags = [found[i].clone()] }
+        for i in 0..members.len() { members[i].tags = found[i].clone() }
         if distinct_tags(members) { return prop.key.clone() }
     }
     ""
@@ -346,11 +348,20 @@ priv fn drain(doc: yaml.Doc, mut lo: Lower) {
     }
 }
 
+priv fn lower_prop(doc: yaml.Doc, mut lo: Lower, owner: str, prop: Prop) -> Type {
+    let holder = if prop.union.is_empty() { owner.clone() } else { prop.union.clone() }
+    let known_as = "${holder}.${prop.key}"
+    if !prop.union.is_empty() && lo.merged.lookup(known_as) is .Some(known) { return known }
+    let ty = lower_parts(doc, mut lo, prop.parts, prop.parts[0].at, Hint { name: "${holder}${pascal(prop.key)}" })
+    if !prop.union.is_empty() { lo.merged.insert(known_as, ty.clone()) }
+    ty
+}
+
 priv fn lower_fields(doc: yaml.Doc, mut lo: Lower, owner: str, shape: Shape) -> Vec<Field> {
     let names = new_names()
     let fields: Vec<Field> = []
     for prop in shape.props {
-        let lowered_ty = lower_type(doc, mut lo, prop.node, prop.at, Hint { name: "${owner}${pascal(prop.key)}" })
+        let lowered_ty = lower_prop(doc, mut lo, owner, prop)
         let nullable = false
         let ty = match lowered_ty {
             .Maybe(inner) => { nullable = true; inner.get() }
@@ -358,7 +369,7 @@ priv fn lower_fields(doc: yaml.Doc, mut lo: Lower, owner: str, shape: Shape) -> 
         }
         fields.push(Field {
             name: claim_name(mut names, snake(prop.key)), wire: prop.key.clone(), ty, nullable,
-            required: requires_prop(shape, prop.key), doc: summary_of(doc, prop.node),
+            required: requires_prop(shape, prop.key), doc: parts_summary(doc, prop.parts),
         })
     }
     fields
@@ -374,9 +385,12 @@ priv fn lower_members(doc: yaml.Doc, mut lo: Lower, owner: str, tag: str, candid
         let label = match c.kind {
             .Str => "Text", .Number => "Number", .Bool => "Flag", .List => "List", .Object | .Unknown => "Object"
         }
-        if text_at(doc, c.node, "$$ref") is .Some(pointer) { label = pascal(pointer_name(pointer)) }
-        else if c.tags.len() > 0 { label = pascal(c.tags[0]) }
-        let ty = lower_type(doc, mut lo, c.node, c.at, Hint { name: "${owner}${label}" })
+        if member_pointer(doc, c) is .Some(pointer) { label = pascal(pointer_name(pointer)) }
+        else if c.tags.len() > MAX_TAGS_IN_NAME { label = pascal(c.tags[0]) }
+        else if c.tags.len() > 0 { label = std.text.join([pascal(tag) for tag in c.tags], "Or") }
+        let ty = lower_parts(doc, mut lo, c.parts, c.at, Hint {
+            name: "${owner}${label}", union: owner.clone(), shared: c.shared.clone(),
+        })
         members.push(Member { name: claim_name(mut names, label), ty, kind: c.kind, tags: c.tags.clone() })
     }
     .Union { tag: tag.clone(), members }
