@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to check, test, lint and build this repository.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { printf '==> %s\n' "$*"; }
+timed() { local start=$SECONDS; "$@"; printf '    (%ss)\n' "$((SECONDS - start))"; }
+
+# Blood compiles and links programs, including tests, with Clang 16+ and lld.
+install_clang() {
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends clang lld
+}
+if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
+  step "clang and lld already installed"
+else
+  step "Installing clang and lld"
+  timed install_clang
+fi
+
+# Install the toolchain that workspace.blood pins, the same way CI does.
+version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
+install_blood() {
+  curl -fsSL --compressed --retry 3 \
+    "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" |
+    sh -s -- --version "$version"
+}
+if [ "$(readlink "$HOME/.blood/default" 2>/dev/null)" = "toolchains/v$version" ]; then
+  step "Blood $version already installed"
+else
+  step "Installing Blood $version"
+  timed install_blood
+fi
+
+path_line='export PATH="$HOME/.blood/bin:$PATH"'
+grep -Fqx "$path_line" "$HOME/.bash_profile" 2>/dev/null || printf '%s\n' "$path_line" >> "$HOME/.bash_profile"
+export PATH="$HOME/.blood/bin:$PATH"
+
+step "Fetching dependencies"
+timed blood pkg fetch
