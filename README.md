@@ -15,7 +15,7 @@ curl -fsSL https://github.com/fahrradflucht/bopenapi/releases/latest/download/bo
 The binaries need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12) and, on
 x86-64, a CPU with AVX2.
 
-Or build it from the repository root with Blood 0.0.20 and Clang 16 or newer.
+Or build it from the repository root with Blood 0.0.22 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -70,7 +70,7 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   constraints such as `minLength` or `pattern`.
 - Clients always send a request body when the operation defines one, even if it's optional.
 - Clients buffer uploads in memory and limit responses to 8 MiB.
-- Stripe's full client doesn't compile yet: Blood 0.0.20 runs out of memory at 24 GB. Blood
+- Stripe's full client doesn't compile yet: Blood 0.0.22 runs out of memory at 24 GB. Blood
   also refuses some nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
 
 By default, generation fails if an operation requires an unsupported feature, such as
