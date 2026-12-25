@@ -40,7 +40,7 @@ priv struct Choice { priv kind: JsonKind, priv is_text_list: bool = false }
 
 /// The members of the union with this `id`, whether its body is lowered yet or not. Empty for any
 /// other type, and for unions with a discriminator.
-priv fn kind_union(doc: yaml.Doc, lo: Lower, id: u64) -> Vec<Choice> {
+priv fn kind_union(doc: Document, lo: Lower, id: u64) -> Vec<Choice> {
     if lo.decls[id].body is .Union { tag, members } {
         if !tag.is_empty() { return [] }
         return [Choice { kind: m.kind, is_text_list: m.ty is .List(item) && is_text(lo, item.view()) } for m in members]
@@ -56,14 +56,14 @@ priv fn kind_union(doc: yaml.Doc, lo: Lower, id: u64) -> Vec<Choice> {
 
 priv fn is_text(lo: Lower, ty: Type) -> bool { ty is .Str || (ty is .Named(id) && lo.decls[id].body is .Enum(_)) }
 
-priv fn lists_text(doc: yaml.Doc, parts: Vec<Part>) -> bool {
+priv fn lists_text(doc: Document, parts: Vec<Part>) -> bool {
     let atoms = atoms_of(doc, parts) ?? return false
     let items = parts_at(doc, atoms.own, "items")
     items.len() > 0 && parts_kind(doc, items) is .Str
 }
 
 /// The type of a parameter's schema. Operations that refer to the same parameter share it.
-priv fn param_schema(doc: yaml.Doc, mut lo: Lower, schema: yaml.NodeId, at: str, hint: Hint) -> Type {
+priv fn param_schema(doc: Document, mut lo: Lower, schema: yaml.NodeId, at: str, hint: Hint) -> Type {
     let place = "${at}/schema"
     if !at.starts_with("#/components/parameters/") { return lower_type(doc, mut lo, schema, place, hint) }
     if lo.refs.lookup(place) is .Some(known) { return known }
@@ -73,7 +73,7 @@ priv fn param_schema(doc: yaml.Doc, mut lo: Lower, schema: yaml.NodeId, at: str,
 }
 
 /// The type of a parameter, or `.None` when it can't be written into a URL or header.
-priv fn param_type(doc: yaml.Doc, mut lo: Lower, ty: Type, place: ParamPlace) -> Option<Type> {
+priv fn param_type(doc: Document, mut lo: Lower, ty: Type, place: ParamPlace) -> Option<Type> {
     match ty {
         .Str | .Bool | .I32 | .I64 | .U32 | .U64 => .Some(ty.clone())
         .F64 => .Some(.NumberParam)
@@ -111,7 +111,7 @@ priv fn place_named(name: str) -> Option<ParamPlace> {
 
 /// Path-level parameters, overridden by the operation's own ones.
 priv fn collect_params(
-    doc: yaml.Doc, mut lo: Lower, path_item: Target, op: Target,
+    doc: Document, mut lo: Lower, path_item: Target, op: Target,
 ) -> Vec<Target> {
     let out: Vec<Target> = []
     let keys: Vec<str> = []
@@ -140,7 +140,7 @@ priv fn ignored_header(name: str) -> bool {
 }
 
 priv fn lower_params(
-    doc: yaml.Doc, mut lo: Lower, op_name: str, at: str, template: PathTemplate, listed: Vec<Target>, mut names: Names,
+    doc: Document, mut lo: Lower, op_name: str, at: str, template: PathTemplate, listed: Vec<Target>, mut names: Names,
 ) -> Vec<Param> {
     let out: Vec<Param> = []
     let bracketed: Vec<Field> = []
@@ -207,7 +207,7 @@ priv fn lower_params(
 }
 
 /// Whether a path parameter is declared at all; if it is, its own problem was already reported.
-priv fn declared(doc: yaml.Doc, listed: Vec<Target>, wire: str) -> bool {
+priv fn declared(doc: Document, listed: Vec<Target>, wire: str) -> bool {
     for t in listed {
         if text_is(doc, t.node, "in", "path") && text_is(doc, t.node, "name", wire) { return true }
     }
@@ -226,7 +226,7 @@ priv fn is_json_media(name: str) -> bool {
 }
 
 /// The JSON entry of `content`, plain `application/json` first.
-priv fn json_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+priv fn json_content(doc: Document, node: yaml.NodeId) -> Option<Entry> {
     let .Some(content) = child(doc, node, "content") else { return .None }
     let best: Option<Entry> = .None
     for entry in entries(doc, content) {
@@ -236,7 +236,7 @@ priv fn json_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
     best
 }
 
-priv fn content_type(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Type {
+priv fn content_type(doc: Document, mut lo: Lower, media: Entry, at: str, name: str) -> Type {
     let here = under("${at}/content", media.key)
     if child(doc, media.node, "schema") is .Some(schema) {
         return lower_type(doc, mut lo, schema, "${here}/schema", Hint { name: name.clone() })
@@ -245,7 +245,7 @@ priv fn content_type(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: 
 }
 
 /// Whether a body is optional and every media type describes an object without properties.
-priv fn is_empty_body(doc: yaml.Doc, body: yaml.NodeId) -> bool {
+priv fn is_empty_body(doc: Document, body: yaml.NodeId) -> bool {
     let .Some(content) = child(doc, body, "content") else { return true }
     if is_true(doc, body, "required") { return false }
     for entry in entries(doc, content) {
@@ -256,7 +256,7 @@ priv fn is_empty_body(doc: yaml.Doc, body: yaml.NodeId) -> bool {
     true
 }
 
-priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Option<RequestBody> {
+priv fn lower_body(doc: Document, mut lo: Lower, op: Target, op_name: str) -> Option<RequestBody> {
     let .Some(raw) = child(doc, op.node, "requestBody") else { return .None }
     let at = "${op.at}/requestBody"
     let target = try { deref(doc, raw, at)? } catch {
@@ -302,7 +302,7 @@ priv fn raw_media(mut lo: Lower, names: Vec<str>, op_name: str) -> Option<Type> 
 }
 
 /// What one response carries.
-priv fn response_type(doc: yaml.Doc, mut lo: Lower, response: Target, name: str) -> Type {
+priv fn response_type(doc: Document, mut lo: Lower, response: Target, name: str) -> Type {
     if json_content(doc, response.node) is .Some(media) { return content_type(doc, mut lo, media, response.at, name) }
     let .Some(content) = child(doc, response.node, "content") else { return .Unit }
     let listed = entries(doc, content)
@@ -312,7 +312,7 @@ priv fn response_type(doc: yaml.Doc, mut lo: Lower, response: Target, name: str)
 }
 
 /// The formats of a response that [[response_type]] has a type for.
-priv fn accepted_media(doc: yaml.Doc, response: yaml.NodeId) -> Vec<str> {
+priv fn accepted_media(doc: Document, response: yaml.NodeId) -> Vec<str> {
     if json_content(doc, response) is .Some(media) {
         return [if media.key.contains("*") { "application/json" } else { media.key.clone() }]
     }
@@ -327,7 +327,7 @@ priv struct Outcomes {
     priv errors: Vec<ErrorCase>,
 }
 
-priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, method: str) -> Outcomes {
+priv fn lower_responses(doc: Document, mut lo: Lower, op: Target, op_name: str, method: str) -> Outcomes {
     let is_documented = false
     let returns: Type = .Unit
     let returns_text = false
@@ -377,7 +377,7 @@ priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, 
     Outcomes { returns, returns_text, accept: std.text.join(accepted, ", "), errors }
 }
 
-priv fn operation_doc(doc: yaml.Doc, node: yaml.NodeId) -> str {
+priv fn operation_doc(doc: Document, node: yaml.NodeId) -> str {
     let summary = first_paragraph(text_at(doc, node, "summary") ?? "")
     let detail = first_paragraph(text_at(doc, node, "description") ?? "")
     let parts: Vec<str> = []
@@ -407,13 +407,13 @@ priv fn ordered(params: Vec<Param>) -> Vec<Param> {
 /// One operation, or `.None` when part of it had to be refused.
 /// Whether a `requestBody` has no meaning here. OpenAPI 3.0 says so wherever HTTP gives it none.
 /// `delete` is such a case too, but real APIs do expect a body there.
-priv fn ignores_body(doc: yaml.Doc, method: str) -> bool {
-    let root = doc.root_id() ?? return false
+priv fn ignores_body(doc: Document, method: str) -> bool {
+    let root = doc.tree.root_id() ?? return false
     (method == "get" || method == "head") && (text_at(doc, root, "openapi") ?? "").starts_with("3.0")
 }
 
 priv fn lower_operation(
-    doc: yaml.Doc, mut lo: Lower, path: str, path_item: Target, op: Target, method: str, wanted: str,
+    doc: Document, mut lo: Lower, path: str, path_item: Target, op: Target, method: str, wanted: str,
 ) -> Option<Operation> {
     let before = lo.refused
     let template = try { parse_path(path)? } catch {
@@ -442,14 +442,14 @@ priv fn lower_operation(
     })
 }
 
-priv fn tag_doc(doc: yaml.Doc, root: yaml.NodeId, tag: str) -> str {
+priv fn tag_doc(doc: Document, root: yaml.NodeId, tag: str) -> str {
     for item in list_at(doc, root, "tags") {
         if text_is(doc, item, "name", tag) { return summary_of(doc, item) }
     }
     ""
 }
 
-priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut servers: Vec<Server>) -> Vec<Service> {
+priv fn lower_services(doc: Document, mut lo: Lower, root: yaml.NodeId, mut servers: Vec<Server>) -> Vec<Service> {
     let services: Vec<Service> = []
     let op_names: Vec<Names> = []
     let by_tag: Map<str, u64> = Map.new()
@@ -466,7 +466,7 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut serv
             let op = Target { node, at: "${path_item.at}/${method}" }
             let tags: Vec<str> = []
             for item in list_at(doc, node, "tags") {
-                let tag = doc.as_str(item) ?? "default"
+                let tag = doc.tree.as_str(item) ?? "default"
                 if !tags.contains(tag) { tags.push(tag) }
             }
             if tags.is_empty() { tags.push("default") }

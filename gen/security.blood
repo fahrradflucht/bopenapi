@@ -6,7 +6,7 @@ namespace bopenapi.gen
 priv const TAKEN_SCHEMES: [str; 3] = ["http", "std", "request"]
 
 /// Every scheme that a client can send. The others are reported.
-priv fn lower_schemes(doc: yaml.Doc, root: yaml.NodeId) -> (Vec<Scheme>, Vec<Diagnostic>) {
+priv fn lower_schemes(doc: Document, root: yaml.NodeId) -> (Vec<Scheme>, Vec<Diagnostic>) {
     let out: Vec<Scheme> = []
     let diags: Vec<Diagnostic> = []
     let .Some(components) = child(doc, root, "components") else { return (out, diags) }
@@ -31,7 +31,7 @@ priv fn lower_schemes(doc: yaml.Doc, root: yaml.NodeId) -> (Vec<Scheme>, Vec<Dia
     (out, diags)
 }
 
-priv fn scheme_kind(doc: yaml.Doc, node: yaml.NodeId) -> SchemeKind fails { Refused } {
+priv fn scheme_kind(doc: Document, node: yaml.NodeId) -> SchemeKind fails { Refused } {
     let kind = text_at(doc, node, "type") ?? ""
     if kind == "oauth2" || kind == "openIdConnect" { return .Token }
     if kind == "http" {
@@ -52,8 +52,8 @@ priv fn scheme_kind(doc: yaml.Doc, node: yaml.NodeId) -> SchemeKind fails { Refu
 }
 
 /// What the operation at `op` requires, which is what the document does unless it says otherwise.
-priv fn lower_security(doc: yaml.Doc, mut lo: Lower, op: Target) -> Security {
-    let root = doc.root_id() ?? return Security {}
+priv fn lower_security(doc: Document, mut lo: Lower, op: Target) -> Security {
+    let root = doc.tree.root_id() ?? return Security {}
     let is_own = has(doc, op.node, "security")
     let out = Security {}
     let cases: Vec<str> = []
@@ -75,7 +75,7 @@ priv fn lower_security(doc: yaml.Doc, mut lo: Lower, op: Target) -> Security {
                 continue
             }
             schemes.push(id)
-            let scopes = [first_paragraph(doc.as_str(s) ?? "") for s in elements(doc, entry.node)]
+            let scopes = [first_paragraph(doc.tree.as_str(s) ?? "") for s in elements(doc, entry.node)]
             let name = "`${lo.schemes[id].name}`"
             parts.push(if scopes.is_empty() { name } else { "${name} (${std.text.join(scopes, ", ")})" })
         }

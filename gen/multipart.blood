@@ -13,7 +13,7 @@ priv struct PartRule {
 }
 
 /// The `multipart/form-data` entry of a body, if it says what the fields are.
-priv fn multipart_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+priv fn multipart_content(doc: Document, node: yaml.NodeId) -> Option<Entry> {
     let .Some(content) = child(doc, node, "content") else { return .None }
     for entry in entries(doc, content) {
         if bare_media(entry.key) == "multipart/form-data" && has(doc, entry.node, "schema") { return .Some(entry.clone()) }
@@ -22,14 +22,14 @@ priv fn multipart_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
 }
 
 /// Whether a body sends a file, which only multipart does well.
-priv fn sends_file(doc: yaml.Doc, media: Entry) -> bool {
+priv fn sends_file(doc: Document, media: Entry) -> bool {
     let .Some(schema) = child(doc, media.node, "schema") else { return false }
     let shape = shape_of(doc, [Part { node: schema, at: "" }]) ?? return false
     shape.props.any(|p| is_file(doc, p.parts) || is_file(doc, item_parts(doc, p.parts)))
 }
 
 /// Whether a multipart field is a file: `format: binary`, or a schema that doesn't give a type.
-priv fn is_file(doc: yaml.Doc, parts: Vec<Part>) -> bool {
+priv fn is_file(doc: Document, parts: Vec<Part>) -> bool {
     if parts.is_empty() { return false }
     let atoms = atoms_of(doc, parts) ?? return false
     if atoms.unions.len() > 0 { return false }
@@ -45,13 +45,13 @@ priv fn is_file(doc: yaml.Doc, parts: Vec<Part>) -> bool {
 }
 
 /// What the items of a list must satisfy; empty if it isn't a list.
-priv fn item_parts(doc: yaml.Doc, parts: Vec<Part>) -> Vec<Part> {
+priv fn item_parts(doc: Document, parts: Vec<Part>) -> Vec<Part> {
     let atoms = atoms_of(doc, parts) ?? return []
     parts_at(doc, atoms.own, "items")
 }
 
 /// The struct for a multipart body. `.None` when it had to be refused.
-priv fn multipart_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
+priv fn multipart_body(doc: Document, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
     let here = under("${at}/content", media.key)
     let .Some(schema) = child(doc, media.node, "schema") else { return .None }
     let shape = try { shape_of(doc, [Part { node: schema, at: "${here}/schema" }])? } catch {

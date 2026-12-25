@@ -4,14 +4,14 @@ namespace bopenapi.gen
 
 /// The URL of the first server listed at `node`, with default variables filled in. Empty when none
 /// is listed or it is relative.
-priv fn base_url(doc: yaml.Doc, node: yaml.NodeId) -> str {
+priv fn base_url(doc: Document, node: yaml.NodeId) -> str {
     let servers = list_at(doc, node, "servers")
     if servers.is_empty() { return "" }
     let url = server_url(doc, servers[0])
     if url.starts_with("https://") || url.starts_with("http://") { url } else { "" }
 }
 
-priv fn server_url(doc: yaml.Doc, server: yaml.NodeId) -> str {
+priv fn server_url(doc: Document, server: yaml.NodeId) -> str {
     let url = text_at(doc, server, "url") ?? ""
     if child(doc, server, "variables") is .Some(variables) {
         for entry in entries(doc, variables) {
@@ -22,7 +22,7 @@ priv fn server_url(doc: yaml.Doc, server: yaml.NodeId) -> str {
 }
 
 /// The server of an operation if it isn't the document's: its own, or else the one of its path.
-priv fn own_server(doc: yaml.Doc, root: yaml.NodeId, path_item: yaml.NodeId, op: yaml.NodeId) -> str {
+priv fn own_server(doc: Document, root: yaml.NodeId, path_item: yaml.NodeId, op: yaml.NodeId) -> str {
     let holder = if list_at(doc, op, "servers").len() > 0 { op } else { path_item }
     let own = list_at(doc, holder, "servers")
     if own.is_empty() { return "" }

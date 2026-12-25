@@ -2,28 +2,28 @@
 namespace bopenapi.gen
 
 /// The `type` of a schema as a list, without `null`.
-priv fn types_of(doc: yaml.Doc, node: yaml.NodeId) -> Vec<str> {
+priv fn types_of(doc: Document, node: yaml.NodeId) -> Vec<str> {
     let out: Vec<str> = []
     let .Some(found) = child(doc, node, "type") else { return out }
-    if doc.kind(found) is .Scalar { out.push(doc.as_str(found) ?? "") }
-    for item in elements(doc, found) { out.push(doc.as_str(item) ?? "") }
+    if doc.tree.kind(found) is .Scalar { out.push(doc.tree.as_str(found) ?? "") }
+    for item in elements(doc, found) { out.push(doc.tree.as_str(item) ?? "") }
     [name.clone() for name in out if name != "null"]
 }
 
 /// Whether the schema accepts only `null`.
-priv fn is_null_schema(doc: yaml.Doc, node: yaml.NodeId) -> bool {
+priv fn is_null_schema(doc: Document, node: yaml.NodeId) -> bool {
     has(doc, node, "type") && types_of(doc, node).is_empty()
 }
 
-priv fn is_null_value(doc: yaml.Doc, node: yaml.NodeId) -> bool {
-    doc.kind(node) is .Scalar && doc.scalar_style(node) is .Plain && doc.is_null(node)
+priv fn is_null_value(doc: Document, node: yaml.NodeId) -> bool {
+    doc.tree.kind(node) is .Scalar && doc.tree.scalar_style(node) is .Plain && doc.tree.is_null(node)
 }
 
-priv fn is_nullable(doc: yaml.Doc, node: yaml.NodeId) -> bool {
+priv fn is_nullable(doc: Document, node: yaml.NodeId) -> bool {
     if is_true(doc, node, "nullable") { return true }
     if child(doc, node, "type") is .Some(found) {
-        if doc.as_str(found) == .Some("null") { return true }
-        for item in elements(doc, found) { if doc.as_str(item) == .Some("null") { return true } }
+        if doc.tree.as_str(found) == .Some("null") { return true }
+        for item in elements(doc, found) { if doc.tree.as_str(item) == .Some("null") { return true } }
     }
     for item in list_at(doc, node, "enum") { if is_null_value(doc, item) { return true } }
     for key in ["oneOf", "anyOf"] {
@@ -38,7 +38,7 @@ priv const MAX_TAGS_IN_NAME: u64 = 3
 priv const RESTRICTING_KEYS: str = " required description title not example examples deprecated "
 
 /// Whether a schema only restricts its siblings, as in `anyOf: [{required: [a]}, {required: [b]}]`.
-priv fn only_restricts(doc: yaml.Doc, node: yaml.NodeId) -> bool {
+priv fn only_restricts(doc: Document, node: yaml.NodeId) -> bool {
     for entry in entries(doc, node) {
         if !RESTRICTING_KEYS.contains(" ${entry.key} ") {
             return false
@@ -48,7 +48,7 @@ priv fn only_restricts(doc: yaml.Doc, node: yaml.NodeId) -> bool {
 }
 
 /// The members of `oneOf` or `anyOf` that describe a shape of their own.
-priv fn union_members(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Vec<Part> {
+priv fn union_members(doc: Document, node: yaml.NodeId, at: str) -> Vec<Part> {
     let out: Vec<Part> = []
     for key in ["oneOf", "anyOf"] {
         let members = list_at(doc, node, key)
@@ -71,7 +71,7 @@ priv fn kind_named(name: str) -> JsonKind {
 }
 
 /// The one JSON kind every value of a schema has, if that is certain.
-priv fn kind_of(doc: yaml.Doc, start: yaml.NodeId) -> JsonKind {
+priv fn kind_of(doc: Document, start: yaml.NodeId) -> JsonKind {
     let target = deref(doc, start, "") ?? return .Unknown
     let node = target.node
     if is_nullable(doc, node) { return .Unknown }
@@ -87,17 +87,17 @@ priv fn kind_of(doc: yaml.Doc, start: yaml.NodeId) -> JsonKind {
 }
 
 /// The non-null values of `enum`, or the single value of `const`.
-priv fn choices_of(doc: yaml.Doc, node: yaml.NodeId) -> Vec<yaml.NodeId> {
+priv fn choices_of(doc: Document, node: yaml.NodeId) -> Vec<yaml.NodeId> {
     if child(doc, node, "const") is .Some(only) { return if is_null_value(doc, only) { [] } else { [only] } }
     [item for item in list_at(doc, node, "enum") if !is_null_value(doc, item)]
 }
 
 /// Whether every value is a string, going by how it is written.
-priv fn all_text(doc: yaml.Doc, values: Vec<yaml.NodeId>) -> bool {
+priv fn all_text(doc: Document, values: Vec<yaml.NodeId>) -> bool {
     for value in values {
-        if !(doc.kind(value) is .Scalar) { return false }
-        if doc.scalar_style(value) is .Plain
-            && (doc.as_bool(value).is_some() || doc.as_f64(value).is_some()) { return false }
+        if !(doc.tree.kind(value) is .Scalar) { return false }
+        if doc.tree.scalar_style(value) is .Plain
+            && (doc.tree.as_bool(value).is_some() || doc.tree.as_f64(value).is_some()) { return false }
     }
     true
 }
@@ -108,7 +108,7 @@ priv fn some_json(mut lo: Lower, at: str, why: str) -> Type {
 }
 
 /// The type of the schema at `node`; `Maybe` when it also accepts `null`.
-priv fn lower_type(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
+priv fn lower_type(doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
     if text_at(doc, node, "$$ref") is .Some(pointer) { return lower_ref(doc, mut lo, pointer, at) }
     if lo.depth >= MAX_SCHEMA_DEPTH { return some_json(mut lo, at, "the schema is nested too deeply") }
     lo.depth += 1
@@ -118,7 +118,7 @@ priv fn lower_type(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hin
     ty
 }
 
-priv fn lower_ref(doc: yaml.Doc, mut lo: Lower, pointer: str, at: str) -> Type {
+priv fn lower_ref(doc: Document, mut lo: Lower, pointer: str, at: str) -> Type {
     if lo.refs.lookup(pointer) is .Some(known) { return known }
     if lo.active.contains(pointer) { return some_json(mut lo, at, "`${pointer}` contains itself directly") }
     if !pointer.starts_with("#") {
@@ -140,7 +140,7 @@ priv fn lower_ref(doc: yaml.Doc, mut lo: Lower, pointer: str, at: str) -> Type {
     ty
 }
 
-priv fn lower_core(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
+priv fn lower_core(doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint) -> Type {
     if !is_map(doc, node) { return .Json }
     let types = types_of(doc, node)
     let choices = choices_of(doc, node)
@@ -176,7 +176,7 @@ priv fn lower_core(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hin
     lower_scalar(doc, mut lo, node, at, kind)
 }
 
-priv fn lower_scalar(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, kind: str) -> Type {
+priv fn lower_scalar(doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, kind: str) -> Type {
     let format = text_at(doc, node, "format") ?? ""
     if kind == "string" { return .Str }
     if kind == "boolean" { return .Bool }
@@ -192,7 +192,7 @@ priv fn lower_scalar(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, k
 }
 
 /// The type of a union of strings: an enum when every member lists its values.
-priv fn lower_strings(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, members: Vec<Part>) -> Type {
+priv fn lower_strings(doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, members: Vec<Part>) -> Type {
     let all: Vec<yaml.NodeId> = []
     for member in members {
         let atoms = atoms_of(doc, [member.clone()]) ?? return .Str
@@ -205,7 +205,7 @@ priv fn lower_strings(doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, 
 
 /// The type of a value that is one of `choices`. `node` holds the `format`, if there is one.
 priv fn lower_choices(
-    doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, types: Vec<str>, choices: Vec<yaml.NodeId>,
+    doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, types: Vec<str>, choices: Vec<yaml.NodeId>,
     about: str,
 ) -> Type {
     let is_string = types.len() == 1 && types[0] == "string"
@@ -221,7 +221,7 @@ priv fn lower_choices(
     let variants: Vec<Variant> = []
     let seen: Set<str> = Set.new()
     for choice in choices {
-        let wire = doc.as_str(choice) ?? ""
+        let wire = doc.tree.as_str(choice) ?? ""
         if !seen.insert(wire.clone()) { continue }
         let name = claim_name(mut names, if wire.is_empty() { "Empty" } else { pascal(wire) })
         variants.push(Variant { name, wire })
@@ -242,7 +242,7 @@ priv fn declare_struct(
 }
 
 /// The strings a property can hold, if it is limited to certain ones; otherwise empty.
-priv fn fixed_texts(doc: yaml.Doc, parts: Vec<Part>) -> Vec<str> {
+priv fn fixed_texts(doc: Document, parts: Vec<Part>) -> Vec<str> {
     let atoms = atoms_of(doc, parts) ?? return []
     let choices = common_choices(doc, atoms.own) ?? return []
     if common_nullness(doc, parts, 0) is .Allowed { return [] }
@@ -251,14 +251,14 @@ priv fn fixed_texts(doc: yaml.Doc, parts: Vec<Part>) -> Vec<str> {
     if !is_string && !all_text(doc, choices) { return [] }
     let out: Vec<str> = []
     for choice in choices {
-        let text = doc.as_str(choice) ?? ""
+        let text = doc.tree.as_str(choice) ?? ""
         if !out.contains(text) { out.push(text) }
     }
     out
 }
 
 /// Fills in each candidate's `tags` from the `discriminator`. False when one can't be told apart.
-priv fn tag_from_discriminator(doc: yaml.Doc, node: yaml.NodeId, tag: str, mut members: Vec<Candidate>) -> bool {
+priv fn tag_from_discriminator(doc: Document, node: yaml.NodeId, tag: str, mut members: Vec<Candidate>) -> bool {
     let mapping: Vec<Entry> = []
     if child(doc, node, "discriminator") is .Some(d) && child(doc, d, "mapping") is .Some(m) { mapping = entries(doc, m) }
     for i in 0..members.len() {
@@ -267,7 +267,7 @@ priv fn tag_from_discriminator(doc: yaml.Doc, node: yaml.NodeId, tag: str, mut m
         let tags: Vec<str> = []
         if member_pointer(doc, members[i]) is .Some(pointer) {
             for entry in mapping {
-                let value = doc.as_str(entry.node) ?? ""
+                let value = doc.tree.as_str(entry.node) ?? ""
                 if value == pointer || "#/components/schemas/${value}" == pointer { tags.push(entry.key.clone()) }
             }
             if tags.is_empty() {
@@ -290,20 +290,20 @@ priv fn distinct_tags(members: Vec<Candidate>) -> bool {
 }
 
 /// The reference a union lists `member` by, if it isn't written inline.
-priv fn member_pointer(doc: yaml.Doc, member: Candidate) -> Option<str> {
+priv fn member_pointer(doc: Document, member: Candidate) -> Option<str> {
     text_at(doc, member.parts[member.parts.len() - 1].node, "$$ref")
 }
 
 /// Finds a property whose possible strings differ in every member, preferably a required one.
 /// Without a required one, a value that leaves it out ends up as `Unrecognized`.
-priv fn tag_from_constants(doc: yaml.Doc, mut members: Vec<Candidate>) -> str {
+priv fn tag_from_constants(doc: Document, mut members: Vec<Candidate>) -> str {
     let shapes: Vec<Shape> = []
     for member in members { shapes.push(shape_of(doc, member.parts) ?? return "") }
     let sure = constant_tag(doc, shapes, mut members, true)
     if sure.is_empty() { constant_tag(doc, shapes, mut members, false) } else { sure }
 }
 
-priv fn constant_tag(doc: yaml.Doc, shapes: Vec<Shape>, mut members: Vec<Candidate>, required: bool) -> str {
+priv fn constant_tag(doc: Document, shapes: Vec<Shape>, mut members: Vec<Candidate>, required: bool) -> str {
     for prop in shapes[0].props {
         let found: Vec<Vec<str>> = []
         for shape in shapes {
@@ -329,7 +329,7 @@ priv fn distinct_kinds(members: Vec<Candidate>) -> bool {
 }
 
 priv fn lower_union(
-    doc: yaml.Doc, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, move members: Vec<Candidate>,
+    doc: Document, mut lo: Lower, node: yaml.NodeId, at: str, hint: Hint, move members: Vec<Candidate>,
 ) -> Type {
     let tag = ""
     if child(doc, node, "discriminator") is .Some(d) {
@@ -347,7 +347,7 @@ priv fn lower_union(
 }
 
 /// Lowers queued bodies until none are left; doing so may queue more.
-priv fn drain(doc: yaml.Doc, mut lo: Lower) {
+priv fn drain(doc: Document, mut lo: Lower) {
     while lo.queue.len() > 0 {
         let batch = std.mem.take(mut lo.queue)
         for pending in batch {
@@ -361,7 +361,7 @@ priv fn drain(doc: yaml.Doc, mut lo: Lower) {
     }
 }
 
-priv fn lower_prop(doc: yaml.Doc, mut lo: Lower, owner: str, prop: Prop) -> Type {
+priv fn lower_prop(doc: Document, mut lo: Lower, owner: str, prop: Prop) -> Type {
     let holder = if prop.union.is_empty() { owner.clone() } else { prop.union.clone() }
     let known_as = "${holder}.${prop.key}"
     if !prop.union.is_empty() && lo.merged.lookup(known_as) is .Some(known) { return known }
@@ -370,7 +370,7 @@ priv fn lower_prop(doc: yaml.Doc, mut lo: Lower, owner: str, prop: Prop) -> Type
     ty
 }
 
-priv fn lower_fields(doc: yaml.Doc, mut lo: Lower, owner: str, shape: Shape) -> Vec<Field> {
+priv fn lower_fields(doc: Document, mut lo: Lower, owner: str, shape: Shape) -> Vec<Field> {
     let names = new_names()
     let fields: Vec<Field> = []
     for prop in shape.props {
@@ -388,7 +388,7 @@ priv fn lower_fields(doc: yaml.Doc, mut lo: Lower, owner: str, shape: Shape) -> 
     fields
 }
 
-priv fn lower_members(doc: yaml.Doc, mut lo: Lower, owner: str, tag: str, candidates: Vec<Candidate>) -> Body {
+priv fn lower_members(doc: Document, mut lo: Lower, owner: str, tag: str, candidates: Vec<Candidate>) -> Body {
     let names = new_names()
     reserve_name(mut names, "Unrecognized")
     reserve_name(mut names, "Self")
@@ -410,7 +410,7 @@ priv fn lower_members(doc: yaml.Doc, mut lo: Lower, owner: str, tag: str, candid
 }
 
 /// Lowers everything under `components/schemas`, in document order.
-priv fn lower_components(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId) {
+priv fn lower_components(doc: Document, mut lo: Lower, root: yaml.NodeId) {
     let .Some(components) = child(doc, root, "components") else { return }
     let .Some(schemas) = child(doc, components, "schemas") else { return }
     let listed = entries(doc, schemas)

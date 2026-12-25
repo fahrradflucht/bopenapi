@@ -66,6 +66,6 @@ priv fn declare(mut lo: Lower, hint: Hint, doc_text: str, move body: Body) -> u6
     lo.decls.len() - 1
 }
 
-priv fn summary_of(doc: yaml.Doc, node: yaml.NodeId) -> str {
+priv fn summary_of(doc: Document, node: yaml.NodeId) -> str {
     first_paragraph(text_at(doc, node, "description") ?? text_at(doc, node, "title") ?? "")
 }

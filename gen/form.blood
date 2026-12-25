@@ -1,7 +1,7 @@
 /// `application/x-www-form-urlencoded` bodies, and query parameters written with brackets.
 namespace bopenapi.gen
 
-priv fn form_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
+priv fn form_content(doc: Document, node: yaml.NodeId) -> Option<Entry> {
     let .Some(content) = child(doc, node, "content") else { return .None }
     for entry in entries(doc, content) {
         if bare_media(entry.key) == "application/x-www-form-urlencoded" { return .Some(entry.clone()) }
@@ -10,7 +10,7 @@ priv fn form_content(doc: yaml.Doc, node: yaml.NodeId) -> Option<Entry> {
 }
 
 /// The body type of a form, ready to be written as one. `.None` when it had to be refused.
-priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
+priv fn form_body(doc: Document, mut lo: Lower, media: Entry, at: str, name: str) -> Option<Type> {
     let here = under("${at}/content", media.key)
     let .Some(schema) = child(doc, media.node, "schema") else {
         refuse(mut lo, here, "a form body needs a `schema`")
@@ -46,7 +46,7 @@ priv fn form_body(doc: yaml.Doc, mut lo: Lower, media: Entry, at: str, name: str
 /// describe what happens anyway: lists repeat their key, and objects are sent as JSON text. Parts
 /// of a multipart body can also have a content type.
 priv fn bracketed_fields(
-    doc: yaml.Doc, mut lo: Lower, media: yaml.NodeId, shape: Shape, at: str, is_multipart: bool,
+    doc: Document, mut lo: Lower, media: yaml.NodeId, shape: Shape, at: str, is_multipart: bool,
 ) -> Option<Vec<str>> {
     let out: Vec<str> = []
     let .Some(encoding) = child(doc, media, "encoding") else { return .Some(out) }

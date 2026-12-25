@@ -44,14 +44,14 @@ priv fn requires_prop(s: Shape, key: str) -> bool { s.required.contains(key) }
 priv const ANNOTATION_KEYS: str = " description title example examples default deprecated readOnly writeOnly "
 
 /// The entries that decide the type. A `format` does so only for integers.
-priv fn meaningful(doc: yaml.Doc, node: yaml.NodeId) -> Vec<Entry> {
+priv fn meaningful(doc: Document, node: yaml.NodeId) -> Vec<Entry> {
     let is_integer = types_of(doc, node).contains("integer")
     [e.clone() for e in entries(doc, node)
         if !ANNOTATION_KEYS.contains(" ${e.key} ") && (is_integer || e.key != "format")]
 }
 
 /// Whether two schemas say the same, leaving annotations aside. Keys must come in the same order.
-priv fn same_schema(doc: yaml.Doc, a: yaml.NodeId, b: yaml.NodeId) -> bool {
+priv fn same_schema(doc: Document, a: yaml.NodeId, b: yaml.NodeId) -> bool {
     if a.idx == b.idx { return true }
     if is_map(doc, a) && is_map(doc, b) {
         let left = meaningful(doc, a)
@@ -62,18 +62,18 @@ priv fn same_schema(doc: yaml.Doc, a: yaml.NodeId, b: yaml.NodeId) -> bool {
         }
         return true
     }
-    if doc.kind(a) is .Seq && doc.kind(b) is .Seq {
+    if doc.tree.kind(a) is .Seq && doc.tree.kind(b) is .Seq {
         let left = elements(doc, a)
         let right = elements(doc, b)
         if left.len() != right.len() { return false }
         for i in 0..left.len() { if !same_schema(doc, left[i], right[i]) { return false } }
         return true
     }
-    doc.kind(a) is .Scalar && doc.kind(b) is .Scalar && (doc.as_str(a) ?? "") == (doc.as_str(b) ?? "")
+    doc.tree.kind(a) is .Scalar && doc.tree.kind(b) is .Scalar && (doc.tree.as_str(a) ?? "") == (doc.tree.as_str(b) ?? "")
 }
 
 /// Whether a schema has a keyword that decides which values it accepts.
-priv fn says_something(doc: yaml.Doc, node: yaml.NodeId) -> bool {
+priv fn says_something(doc: Document, node: yaml.NodeId) -> bool {
     for e in meaningful(doc, node) {
         if e.key != "allOf" && e.key != "oneOf" && e.key != "anyOf" && e.key != "discriminator" { return true }
     }
@@ -81,7 +81,7 @@ priv fn says_something(doc: yaml.Doc, node: yaml.NodeId) -> bool {
 }
 
 /// Takes the schema at `node`, which is no reference, apart by one level.
-priv fn split(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Vec<Part> {
+priv fn split(doc: Document, node: yaml.NodeId, at: str) -> Vec<Part> {
     let out: Vec<Part> = []
     let parts = list_at(doc, node, "allOf")
     for i in 0..parts.len() { out.push(Part { node: parts[i], at: "${at}/allOf/${i}" }) }
@@ -90,7 +90,7 @@ priv fn split(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Vec<Part> {
     out
 }
 
-priv fn push_part(doc: yaml.Doc, mut out: Vec<Part>, part: Part) {
+priv fn push_part(doc: Document, mut out: Vec<Part>, part: Part) {
     for i in 0..out.len() {
         if out[i].take == part.take && same_schema(doc, out[i].node, part.node) {
             out[i] = part.clone()
@@ -100,7 +100,7 @@ priv fn push_part(doc: yaml.Doc, mut out: Vec<Part>, part: Part) {
     out.push(part.clone())
 }
 
-priv fn add_atoms(doc: yaml.Doc, mut out: Atoms, part: Part, depth: u64) fails { BadRef } {
+priv fn add_atoms(doc: Document, mut out: Atoms, part: Part, depth: u64) fails { BadRef } {
     match part.take {
         .Own => push_part(doc, mut out.own, part)
         .Union => push_part(doc, mut out.unions, part)
@@ -112,14 +112,14 @@ priv fn add_atoms(doc: yaml.Doc, mut out: Atoms, part: Part, depth: u64) fails {
     }
 }
 
-priv fn atoms_of(doc: yaml.Doc, parts: Vec<Part>) -> Atoms fails { BadRef } {
+priv fn atoms_of(doc: Document, parts: Vec<Part>) -> Atoms fails { BadRef } {
     let out = Atoms {}
     for part in parts { add_atoms(doc, mut out, part, 0)? }
     out
 }
 
 /// The types all atoms allow. `.None` means that nothing restricts them.
-priv fn common_types(doc: yaml.Doc, own: Vec<Part>) -> Option<Vec<str>> {
+priv fn common_types(doc: Document, own: Vec<Part>) -> Option<Vec<str>> {
     let common: Option<Vec<str>> = .None
     for atom in own {
         if !has(doc, atom.node, "type") { continue }
@@ -149,7 +149,7 @@ priv fn common_types(doc: yaml.Doc, own: Vec<Part>) -> Option<Vec<str>> {
 }
 
 /// The values all atoms list. `.None` means that no atom lists any.
-priv fn common_choices(doc: yaml.Doc, own: Vec<Part>) -> Option<Vec<yaml.NodeId>> {
+priv fn common_choices(doc: Document, own: Vec<Part>) -> Option<Vec<yaml.NodeId>> {
     let common: Option<Vec<yaml.NodeId>> = .None
     for atom in own {
         let these = choices_of(doc, atom.node)
@@ -162,16 +162,16 @@ priv fn common_choices(doc: yaml.Doc, own: Vec<Part>) -> Option<Vec<yaml.NodeId>
     common
 }
 
-priv fn lists(doc: yaml.Doc, values: Vec<yaml.NodeId>, wanted: yaml.NodeId) -> bool {
+priv fn lists(doc: Document, values: Vec<yaml.NodeId>, wanted: yaml.NodeId) -> bool {
     let is_text = all_text(doc, [wanted])
     for value in values {
-        if doc.as_str(value) == doc.as_str(wanted) && all_text(doc, [value]) == is_text { return true }
+        if doc.tree.as_str(value) == doc.tree.as_str(wanted) && all_text(doc, [value]) == is_text { return true }
     }
     false
 }
 
 /// What every atom says under `key`.
-priv fn parts_at(doc: yaml.Doc, own: Vec<Part>, key: str) -> Vec<Part> {
+priv fn parts_at(doc: Document, own: Vec<Part>, key: str) -> Vec<Part> {
     let out: Vec<Part> = []
     for atom in own {
         if child(doc, atom.node, key) is .Some(node) && is_map(doc, node) {
@@ -181,7 +181,7 @@ priv fn parts_at(doc: yaml.Doc, own: Vec<Part>, key: str) -> Vec<Part> {
     out
 }
 
-priv fn shape_from(doc: yaml.Doc, own: Vec<Part>) -> Shape {
+priv fn shape_from(doc: Document, own: Vec<Part>) -> Shape {
     let shape = Shape {}
     for atom in own {
         if child(doc, atom.node, "properties") is .Some(props) {
@@ -193,16 +193,16 @@ priv fn shape_from(doc: yaml.Doc, own: Vec<Part>) -> Shape {
                 }
             }
         }
-        for item in list_at(doc, atom.node, "required") { shape.required.push(doc.as_str(item) ?? "") }
+        for item in list_at(doc, atom.node, "required") { shape.required.push(doc.tree.as_str(item) ?? "") }
         if child(doc, atom.node, "additionalProperties") is .Some(extra) {
-            if is_map(doc, extra) || doc.as_str(extra) == .Some("true") { shape.open = true }
+            if is_map(doc, extra) || doc.tree.as_str(extra) == .Some("true") { shape.open = true }
         }
     }
     shape
 }
 
 /// The object that `parts` describe together, or why it isn't one.
-priv fn shape_of(doc: yaml.Doc, parts: Vec<Part>) -> Shape fails { NotAnObject } {
+priv fn shape_of(doc: Document, parts: Vec<Part>) -> Shape fails { NotAnObject } {
     let atoms = try { atoms_of(doc, parts)? } catch {
         BadRef { message, .. } => fail NotAnObject { reason: message }
     }
@@ -217,7 +217,7 @@ priv fn shape_of(doc: yaml.Doc, parts: Vec<Part>) -> Shape fails { NotAnObject }
 @derive(Copy, Eq, Show)
 priv enum Nullness { Allowed, Refused, Silent }
 
-priv fn nullness_of(doc: yaml.Doc, part: Part, depth: u64) -> Nullness {
+priv fn nullness_of(doc: Document, part: Part, depth: u64) -> Nullness {
     let target = deref(doc, part.node, part.at) ?? return .Silent
     let node = target.node
     if is_nullable(doc, node) { return .Allowed }
@@ -228,7 +228,7 @@ priv fn nullness_of(doc: yaml.Doc, part: Part, depth: u64) -> Nullness {
     common_nullness(doc, inner, depth + 1)
 }
 
-priv fn common_nullness(doc: yaml.Doc, parts: Vec<Part>, depth: u64) -> Nullness {
+priv fn common_nullness(doc: Document, parts: Vec<Part>, depth: u64) -> Nullness {
     let common: Nullness = .Silent
     for part in parts {
         match nullness_of(doc, part, depth) {
@@ -242,7 +242,7 @@ priv fn common_nullness(doc: yaml.Doc, parts: Vec<Part>, depth: u64) -> Nullness
 
 /// Whether every value `a` accepts also fits `b`, as far as the generated types can tell. Pairs in
 /// `seen` are being compared already, or have been, and are taken to hold. "No" may mean "unsure".
-priv fn implies(doc: yaml.Doc, a: Vec<Part>, b: Part, mut seen: Set<str>, depth: u64) -> bool {
+priv fn implies(doc: Document, a: Vec<Part>, b: Part, mut seen: Set<str>, depth: u64) -> bool {
     if depth > MAX_ALL_OF_DEPTH { return false }
     if !seen.insert("${parts_key(doc, a)}>${parts_key(doc, [b.clone()])}") { return true }
     let left = atoms_of(doc, a) ?? return false
@@ -274,7 +274,7 @@ priv fn implies(doc: yaml.Doc, a: Vec<Part>, b: Part, mut seen: Set<str>, depth:
     false
 }
 
-priv fn atoms_imply(doc: yaml.Doc, a: Vec<Part>, b: Vec<Part>, mut seen: Set<str>, depth: u64) -> bool {
+priv fn atoms_imply(doc: Document, a: Vec<Part>, b: Vec<Part>, mut seen: Set<str>, depth: u64) -> bool {
     let known_types = common_types(doc, a) ?? []
     let known_choices = common_choices(doc, a) ?? []
     let known = shape_from(doc, a)
@@ -313,14 +313,14 @@ priv fn atoms_imply(doc: yaml.Doc, a: Vec<Part>, b: Vec<Part>, mut seen: Set<str
 }
 
 /// [[implies]] for the schema of a property or an item, where `null` matters too.
-priv fn parts_imply(doc: yaml.Doc, a: Vec<Part>, b: Part, mut seen: Set<str>, depth: u64) -> bool {
+priv fn parts_imply(doc: Document, a: Vec<Part>, b: Part, mut seen: Set<str>, depth: u64) -> bool {
     if a.is_empty() { return false }
     if common_nullness(doc, a, 0) is .Allowed && nullness_of(doc, b, 0) is .Refused { return false }
     implies(doc, a, b, mut seen, depth + 1)
 }
 
 /// Identifies a list of parts within one document.
-priv fn parts_key(doc: yaml.Doc, parts: Vec<Part>) -> str {
+priv fn parts_key(doc: Document, parts: Vec<Part>) -> str {
     let keys: Vec<str> = []
     for part in parts {
         let node = try { deref(doc, part.node, "")?.node } catch { BadRef { .. } => part.node }
@@ -331,7 +331,7 @@ priv fn parts_key(doc: yaml.Doc, parts: Vec<Part>) -> str {
 }
 
 /// Leaves out every part that another one implies. Of two equal ones, a reference stays.
-priv fn reduced(doc: yaml.Doc, parts: Vec<Part>) -> Vec<Part> {
+priv fn reduced(doc: Document, parts: Vec<Part>) -> Vec<Part> {
     let kept = parts.clone()
     for refs in [false, true] {
         let i: u64 = 0

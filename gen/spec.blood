@@ -3,60 +3,75 @@ namespace bopenapi.gen
 
 priv const MAX_REF_HOPS: u64 = 32
 
+/// The parsed document. `yaml.Doc.get` scans the whole mapping, which adds up when every `$$ref`
+/// searches a thousand schemas, so `components` holds each one's node by its pointer.
+priv struct Document { priv tree: yaml.Doc, priv components: Map<str, yaml.NodeId> }
+
+priv fn with_components(move tree: yaml.Doc) -> Document {
+    let doc = Document { tree, components: Map.new() }
+    let .Some(root) = doc.tree.root_id() else { return doc }
+    let .Some(components) = child(doc, root, "components") else { return doc }
+    for section in entries(doc, components) {
+        let at = under("#/components", section.key)
+        for entry in entries(doc, section.node) { doc.components.insert(under(at, entry.key), entry.node) }
+    }
+    doc
+}
+
 /// One `key: value` pair of a mapping.
 priv struct Entry { priv key: str, priv node: yaml.NodeId }
 
 /// Where a `$$ref` chain ended.
 priv struct Target { priv node: yaml.NodeId, priv at: str }
 
-priv fn follow_alias(doc: yaml.Doc, id: yaml.NodeId) -> yaml.NodeId { doc.resolve(id) ?? id }
+priv fn follow_alias(doc: Document, id: yaml.NodeId) -> yaml.NodeId { doc.tree.resolve(id) ?? id }
 
-priv fn child(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
-    if doc.get(id, key) is .Some(found) { return .Some(follow_alias(doc, found)) }
+priv fn child(doc: Document, id: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
+    if doc.tree.get(id, key) is .Some(found) { return .Some(follow_alias(doc, found)) }
     .None
 }
 
-priv fn text_at(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Option<str> {
-    if child(doc, id, key) is .Some(found) { return doc.as_str(found) }
+priv fn text_at(doc: Document, id: yaml.NodeId, key: str) -> Option<str> {
+    if child(doc, id, key) is .Some(found) { return doc.tree.as_str(found) }
     .None
 }
 
-priv fn has(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool { doc.get(id, key).is_some() }
+priv fn has(doc: Document, id: yaml.NodeId, key: str) -> bool { doc.tree.get(id, key).is_some() }
 
-priv fn text_is(doc: yaml.Doc, id: yaml.NodeId, key: str, want: str) -> bool {
+priv fn text_is(doc: Document, id: yaml.NodeId, key: str, want: str) -> bool {
     text_at(doc, id, key) is .Some(text) && text == want
 }
 
-priv fn is_true(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool { text_is(doc, id, key, "true") }
+priv fn is_true(doc: Document, id: yaml.NodeId, key: str) -> bool { text_is(doc, id, key, "true") }
 
-priv fn is_map(doc: yaml.Doc, id: yaml.NodeId) -> bool { doc.kind(id) is .Map }
+priv fn is_map(doc: Document, id: yaml.NodeId) -> bool { doc.tree.kind(id) is .Map }
 
 /// The pairs of a mapping in document order; empty for any other node.
-priv fn entries(doc: yaml.Doc, id: yaml.NodeId) -> Vec<Entry> {
+priv fn entries(doc: Document, id: yaml.NodeId) -> Vec<Entry> {
     let out: Vec<Entry> = []
     if !is_map(doc, id) { return out }
-    let cursor = doc.first_child(id)
+    let cursor = doc.tree.first_child(id)
     while cursor is .Some(key) {
-        let .Some(value) = doc.next_child(id, key) else { break }
-        out.push(Entry { key: doc.as_str(follow_alias(doc, key)) ?? "", node: follow_alias(doc, value) })
-        cursor = doc.next_child(id, value)
+        let .Some(value) = doc.tree.next_child(id, key) else { break }
+        out.push(Entry { key: doc.tree.as_str(follow_alias(doc, key)) ?? "", node: follow_alias(doc, value) })
+        cursor = doc.tree.next_child(id, value)
     }
     out
 }
 
 /// The elements of a sequence; empty for any other node.
-priv fn elements(doc: yaml.Doc, id: yaml.NodeId) -> Vec<yaml.NodeId> {
+priv fn elements(doc: Document, id: yaml.NodeId) -> Vec<yaml.NodeId> {
     let out: Vec<yaml.NodeId> = []
-    if !(doc.kind(id) is .Seq) { return out }
-    let cursor = doc.first_child(id)
+    if !(doc.tree.kind(id) is .Seq) { return out }
+    let cursor = doc.tree.first_child(id)
     while cursor is .Some(item) {
         out.push(follow_alias(doc, item))
-        cursor = doc.next_child(id, item)
+        cursor = doc.tree.next_child(id, item)
     }
     out
 }
 
-priv fn list_at(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Vec<yaml.NodeId> {
+priv fn list_at(doc: Document, id: yaml.NodeId, key: str) -> Vec<yaml.NodeId> {
     if child(doc, id, key) is .Some(found) { return elements(doc, found) }
     []
 }
@@ -92,17 +107,18 @@ priv fn pointer_key(segment: str) -> str { segment.replace("~1", "/").replace("~
 priv fn under(at: str, key: str) -> str { "${at}/${key.replace("~", "~0").replace("/", "~1")}" }
 
 /// The node a local JSON pointer such as `#/components/schemas/Pet` names.
-priv fn node_at(doc: yaml.Doc, pointer: str) -> Option<yaml.NodeId> {
-    let .Some(root) = doc.root_id() else { return .None }
+priv fn node_at(doc: Document, pointer: str) -> Option<yaml.NodeId> {
+    if doc.components.lookup(pointer) is .Some(known) { return .Some(known) }
+    let .Some(root) = doc.tree.root_id() else { return .None }
     if pointer == "#" { return .Some(root) }
     if !pointer.starts_with("#/") { return .None }
     let node = root
     let path: str = pointer[2..].clone()
     for segment in path.split("/") {
         let key = pointer_key(percent_decoded(segment))
-        if doc.kind(node) is .Seq {
+        if doc.tree.kind(node) is .Seq {
             let index = std.num.parse_u64(key) ?? return .None
-            let .Some(item) = doc.at(node, index) else { return .None }
+            let .Some(item) = doc.tree.at(node, index) else { return .None }
             node = follow_alias(doc, item)
         } else {
             let .Some(next) = child(doc, node, key) else { return .None }
@@ -119,7 +135,7 @@ priv fn pointer_name(pointer: str) -> str {
 }
 
 /// Follows `$$ref`s from `node` to a node without one. The failure says why that is impossible.
-priv fn deref(doc: yaml.Doc, node: yaml.NodeId, at: str) -> Target fails { BadRef } {
+priv fn deref(doc: Document, node: yaml.NodeId, at: str) -> Target fails { BadRef } {
     let here = Target { node, at: at.clone() }
     for _hop in 0..MAX_REF_HOPS {
         let .Some(pointer) = text_at(doc, here.node, "$$ref") else { return here }

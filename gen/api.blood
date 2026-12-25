@@ -20,11 +20,12 @@ priv fn failed(sha: str, message: str) -> Generated {
     Generated { source: .None, source_sha256: sha.clone(), diagnostics: [diag] }
 }
 
-priv fn parse_document(text: str) -> yaml.Doc fails { yaml.Error } {
-    yaml.parse_with(text, yaml.Options {
+priv fn parse_document(text: str) -> Document fails { yaml.Error } {
+    let tree = yaml.parse_with(text, yaml.Options {
         max_depth: 512, max_nodes: 50_000_000, max_decoded_bytes: 1_000_000_000,
         allow_duplicate_keys: false, ..yaml.Options.default()
     })?
+    with_components(move tree)
 }
 
 /// Generates Blood for the OpenAPI 3.0 or 3.1 document `text`, written in YAML or JSON.
@@ -34,7 +35,7 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     let doc = try { parse_document(text)? } catch {
         yaml.Error { line, col, msg, .. } => return failed(sha, "line ${line}, column ${col}: ${msg}")
     }
-    let .Some(root) = doc.root_id() else { return failed(sha, "the document is empty") }
+    let .Some(root) = doc.tree.root_id() else { return failed(sha, "the document is empty") }
     let version = text_at(doc, root, "openapi") ?? ""
     if !version.starts_with("3.0") && !version.starts_with("3.1") {
         let found = if has(doc, root, "swagger") { "Swagger 2.0" } else if version.is_empty() { "no `openapi` version" }

@@ -63,7 +63,7 @@ test "a namespace is checked and derived from the file name" {
 test "pointers undo both of their encodings" {
     let doc = parse_document("a/b:\n  - 'x y': 1\n")?
     let .Some(node) = node_at(doc, "#/a~1b/0/x%20y") else { fail std.NotFound {} }
-    assert doc.as_str(node) == .Some("1")
+    assert doc.tree.as_str(node) == .Some("1")
     assert node_at(doc, "#/a~1b/7").is_none()
 }
 
