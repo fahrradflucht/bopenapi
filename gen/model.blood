@@ -118,17 +118,19 @@ priv struct RequestBody {
 @derive(Eq, Show)
 priv struct Operation {
     priv name: str,
+    /// The method that builds its request.
+    priv request_name: str = "",
     priv method: str,
-    priv path: str,
-    priv status: u64,
+    /// Its `params` are the Blood names.
+    priv path: PathTemplate,
     priv doc: str,
     priv params: Vec<Param>,
     priv body: Option<RequestBody>,
     priv body_name: str,
     priv returns: Type,
+    /// Whether a `str` it returns is the body itself, not JSON.
+    priv returns_text: bool = false,
     priv errors: Vec<ErrorCase>,
-    /// The client method that builds the multipart body and calls this operation.
-    priv call: str = "",
 }
 
 /// A server that only some operations use.

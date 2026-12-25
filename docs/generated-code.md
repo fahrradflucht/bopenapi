@@ -1,14 +1,20 @@
 # Generated code
 
-## Services
+## Clients
 
-bopenapi groups operations by tag. Operations with their own server get a separate service
-and base URL. For example, the [Petstore client](../examples/petstore/generated/petstore.api.blood)
-uses `PetsApi.Http.Client { base: BASE_URL }` for pets and
-`PhotosUploadsApi.Http.Client { base: UPLOADS_BASE_URL }` for uploads.
+bopenapi groups operations by tag, and each tag becomes a client struct. Operations with their
+own server get a separate client and base URL. For example, the
+[Petstore client](../examples/petstore/generated/petstore.api.blood) uses
+`PetsApi { base: BASE_URL }` for pets and `PhotosUploadsApi { base: UPLOADS_BASE_URL }` for uploads.
 
-Large tags can span several services (`PetsApi`, `PetsApi2`, …). Adding operations can
-change which service a method belongs to.
+Every operation has two methods. `get_pet` sends the request and decodes the response.
+`get_pet_request` only builds the `http.ClientRequest`, so you can change it, send it yourself or
+check it in a test:
+
+```blood
+let request = api.get_pet_request("7")?.with_timeout(.streaming())
+let response = http.Call.execute(request)?
+```
 
 ## Schema types
 
@@ -25,14 +31,14 @@ change which service a method belongs to.
 | A union inside `allOf`, or next to `properties` | An enum whose members all have the shared properties |
 | `allOf` parts that contradict each other | `std.json.Value`, with a warning |
 | Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
-| Successful responses that differ | `http.Response`, undecoded, with a warning |
+| Successful responses that differ | `http.ClientResponse`, undecoded and with any status, with a warning |
 
 When decoding a response, both a missing optional nullable field and an explicit `null`
 produce `.None`.
 
 ## Forms and bracketed parameters
 
-Forms are sent through `@http.form`. Each property is written the way its `encoding` asks:
+Each form property is written the way its `encoding` asks:
 
 | Property | Sent as |
 |---|---|
@@ -44,8 +50,7 @@ Forms are sent through `@http.form`. Each property is written the way its `encod
 OpenAPI doesn't define how `deepObject` writes lists or nested objects. bopenapi numbers lists, as Stripe does.
 
 Query parameters with `style: deepObject` are collected in one struct per operation, such as
-`ListChargesQuery`. The generated types can write forms but not read them, so a server built on the
-generated router can't accept them.
+`ListChargesQuery`.
 
 ## Text, binary and large bodies
 
@@ -58,14 +63,18 @@ let stored = photos.upload_photo("mia", .ImageJpeg, bytes)?
 
 The whole body is held in memory, because `http.ClientBody` can't stream.
 
-Responses stop at 8 MiB: a larger one fails with `ResponseError.BodyTooLarge`, and a generated operation
-has no setting to raise that ([anomalyco/blood#2503](https://github.com/anomalyco/blood/issues/2503)). For large downloads, build the URL with the generated `Url` and read the
-response in pieces:
+A response over 8 MiB fails with `http.ResponseError.BodyTooLarge`. Raise the limit for a client with
+`max_response_bytes`:
 
 ```blood
-fn download(url: str) needs { http.Client } fails { http.ClientError } {
-    let request = http.ClientRequest.get(url).with_timeout(.streaming())
-    let opened = http.Client.open(request)?
+let photos = PhotosUploadsApi { base: UPLOADS_BASE_URL, max_response_bytes: 64 * 1024 * 1024 }
+```
+
+To avoid holding a large download in memory, build its request and read the response in pieces:
+
+```blood
+fn download(request: http.ClientRequest) needs { http.Client } fails { http.ClientError } {
+    let opened = http.Client.open(request.clone().with_timeout(.streaming()))?
     let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
     defer { http.Client.close_body(move body) ?? () }
     // Check `status` here: `open` also returns redirects and errors.
@@ -76,10 +85,10 @@ fn download(url: str) needs { http.Client } fails { http.ClientError } {
     }
 }
 
-download("${BASE_URL}${QuotesApi.Http.Url {}.get_quote_pdf(id)}")?
+download(quotes.get_quote_pdf_request(id)?)?
 ```
 
-The default request timeout is 60 seconds. To change that, provide this layer
+The default request timeout is 60 seconds. To change that for every call, provide this layer
 instead of `http.Call.FromClient`:
 
 ```blood
@@ -96,7 +105,7 @@ layer SlowCalls: http.Call needs { http.Client } {
 
 ## Multipart bodies
 
-`multipart/form-data` bodies are sent by a method on the client, which builds the body from a struct:
+A `multipart/form-data` body is built from a struct:
 
 ```blood
 let logo = FilePart { name: "logo.png", data: bytes, content_type: "image/png" }
@@ -111,8 +120,7 @@ files.create_file(CreateFileRequest { purpose: .BusinessLogo, file: logo })?
 | `style: deepObject` | `home[city]`, `visits[0][day]`, as in forms |
 | `null` | An empty part. A file can only be left out |
 
-The generated router receives the encoded bytes through `create_file_multipart`. The files
-are in memory twice while sending: in your struct, and in the finished body.
+The files are in memory twice while sending: in your struct, and in the finished body.
 
 ## Errors
 

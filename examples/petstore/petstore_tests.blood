@@ -6,7 +6,7 @@ priv fn mia() -> Pet { .Cat(Cat { name: "Mia", lives_left: 9 }) }
 test "a union decodes by its discriminator" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_get("/v1/pets/7", 200, r#"{"livesLeft":9,"petType":"cat","name":"Mia","new":1}"#)
-        assert PetsApi.Http.Client { base: BASE_URL }.get_pet("7")? == mia()
+        assert PetsApi { base: BASE_URL }.get_pet("7")? == mia()
     }
 }
 
@@ -43,12 +43,54 @@ test "a missing required field is an error" {
     assert !ok
 }
 
-test "query and path parameters use their wire names" {
-    let url = PetsApi.Http.Url {}
-    assert url.list_pets("cat", ["a", "b"], .Some(.InProgress), .Some(NumberParam { value: 1.5 }))
-        == "/pets?type=cat&tag=a&tag=b&status=in-progress&max-weight=1.5"
-    assert url.get_pet("a b") == "/pets/a%20b"
-    assert DefaultApi.Http.Url {}.post_jobs_id_cancel(4) == "/jobs/4:cancel"
+test "path, query and header parameters use their wire names" {
+    let api = PetsApi { base: "http://x" }
+    let list = api.list_pets_request("cat", .Some("acme"), ["a", "b"], .Some(.InProgress), .Some(NumberParam { value: 1.5 }))?
+    assert list.url == "http://x/pets?type=cat&tag=a&tag=b&status=in-progress&max-weight=1.5"
+    assert list.headers.get("X-Tenant") == .Some("acme")
+    let bare = api.list_pets_request("a&b c", .None, [], .None, .None)?
+    assert bare.url == "http://x/pets?type=a%26b%20c"
+    assert !bare.headers.contains("X-Tenant")
+    assert api.get_pet_request("a b/c?")?.url == "http://x/pets/a%20b%2Fc%3F"
+    assert api.get_pet_request("..")?.url == "http://x/pets/%2E%2E"
+    assert DefaultApi { base: "http://x" }.post_jobs_id_cancel_request(4)?.url == "http://x/jobs/4:cancel"
+}
+
+test "the base URL keeps its path, and can't have a query" {
+    assert PetsApi { base: "http://x/v1//" }.get_pet_request("7")?.url == "http://x/v1/pets/7"
+    let refused = try { let _ = PetsApi { base: "http://x?key=1" }.get_pet_request("7")?; false } catch {
+        http.ClientError.Request { kind, .. } => kind is .InvalidUrl(_)
+        http.ClientError.Response { .. } => false
+    }
+    assert refused
+}
+
+test "a header value can't start another header" {
+    let refused = try { let _ = PetsApi { base: "http://x" }.create_pet_request(mia(), .Some("a\r\nb: c"))?; false } catch {
+        http.ClientError.Request { kind, .. } => kind is .InvalidHeader(_)
+        http.ClientError.Response { .. } => false
+    }
+    assert refused
+}
+
+test "a JSON body is sent as such" {
+    let request = PetsApi { base: "http://x" }.create_pet_request(mia(), .None)?
+    assert request.method == .Post
+    assert request.body is .Json(text) && text == std.json.encode(mia())
+}
+
+test "the response limit can be raised" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        let photo = "x".repeat(9 * 1024 * 1024)
+        http.ClientStubCtrl.on_put("/photos/mia", 200, photo)
+        let refused = try { let _ = PhotosUploadsApi { base: "http://x" }.upload_photo("mia", .ImagePng, [])?; false } catch {
+            http.ClientError.Response { kind, .. } => kind is .BodyTooLarge { .. }
+            http.ClientError.Request { .. } => false
+        }
+        assert refused
+        let api = PhotosUploadsApi { base: "http://x", max_response_bytes: 16 * 1024 * 1024 }
+        assert api.upload_photo("mia", .ImagePng, [])?.len() == photo.len()
+    }
 }
 
 test "a patch tells leaving a field alone from clearing it" {
@@ -74,9 +116,9 @@ test "a bare JSON string response is decoded, not passed through" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_get("/v1/pets/7/nickname", 200, "\"Mi\\u0061\"")
         http.ClientStubCtrl.on_get("/v1/pets/8/nickname", 200, "null")
-        let api = PetsApi.Http.Client { base: BASE_URL }
-        assert api.get_nickname("7")?.value == .Some("Mia")
-        assert api.get_nickname("8")?.value == .None
+        let api = PetsApi { base: BASE_URL }
+        assert api.get_nickname("7")? == .Some("Mia")
+        assert api.get_nickname("8")? == .None
     }
 }
 
@@ -85,7 +127,7 @@ test "error bodies and undecoded responses are reachable" {
         http.ClientStubCtrl.on_get("/v1/pets/9", 404, r#"{"code":4,"message":"gone"}"#)
         http.ClientStubCtrl.on_post("/v1/jobs/4:cancel", 202, "")
         http.ClientStubCtrl.on_delete("/v1/pets/9", 204, "")
-        let got = try { let _ = PetsApi.Http.Client { base: BASE_URL }.get_pet("9")?; "" } catch {
+        let got = try { let _ = PetsApi { base: BASE_URL }.get_pet("9")?; "" } catch {
             http.ClientError.Response { status, body, .. } => {
                 let error = std.json.decode_bytes<Error>(body) ?? Error { code: 0, message: "unreadable" }
                 "${status} ${error.message}"
@@ -93,8 +135,8 @@ test "error bodies and undecoded responses are reachable" {
             http.ClientError.Request { kind, .. } => "${kind}"
         }
         assert got == "404 gone"
-        assert DefaultApi.Http.Client { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
-        PetsApi.Http.Client { base: BASE_URL }.delete_pet("9")?
+        assert DefaultApi { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
+        PetsApi { base: BASE_URL }.delete_pet("9")?
     }
 }
 
@@ -110,95 +152,82 @@ test "a form writes brackets, repeated keys or JSON, as each property asks" {
         visits: .Some([visit]), note: .Some(.None),
         address: .Some(CreateAdoptionRequestAddress { city: .Some("Bonn") }),
     }
-    let pairs = http.Form.parse(http.format_query(sent))
+    let pairs = http.Form.parse(sent.to_form())
     assert std.text.join(["${pair.0}=${pair.1}" for pair in pairs], "|")
         == "pet=Mia & co|tags=x|tags=y z|home[city]=Köln|home[floor]=2|visits[0][day]=mon|visits[0][by][0]=a|visits[0][by][1]=b|note=|address={\"city\":\"Bonn\"}"
-    assert http.format_query(CreateAdoptionRequest { pet: "7" }) == "pet=7"
+    assert CreateAdoptionRequest { pet: "7" }.to_form() == "pet=7"
 }
 
 test "bracketed query parameters join the others" {
-    let url = AdoptionsApi.Http.Url {}
+    let api = AdoptionsApi { base: "http://x" }
     let since = ListAdoptionsQuery {
         created: .Some(.Object(ListAdoptionsCreatedObject { gte: .Some(5) })), expand: .Some(["pet"]),
     }
-    assert url.list_adoptions(since, .Some(3)) == "/adoptions?created%5Bgte%5D=5&expand%5B0%5D=pet&limit=3"
-    assert url.list_adoptions(ListAdoptionsQuery { created: .Some(.Number(9)) }, .None) == "/adoptions?created=9"
-    assert url.list_adoptions(ListAdoptionsQuery {}, .None) == "/adoptions"
+    assert api.list_adoptions_request(since, .Some(3))?.url == "http://x/adoptions?created%5Bgte%5D=5&expand%5B0%5D=pet&limit=3"
+    let after = ListAdoptionsQuery { created: .Some(.Number(9)) }
+    assert api.list_adoptions_request(after, .None)?.url == "http://x/adoptions?created=9"
+    assert api.list_adoptions_request(ListAdoptionsQuery {}, .None)?.url == "http://x/adoptions"
 }
 
 test "the client posts a form" {
+    let request = AdoptionsApi { base: BASE_URL }.create_adoption_request(CreateAdoptionRequest { pet: "7" })?
+    assert request.headers.get("Content-Type") == .Some("application/x-www-form-urlencoded")
+    assert request.body is .Text(text) && text == "pet=7"
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_post("/v1/adoptions", 204, "")
-        AdoptionsApi.Http.Client { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
+        AdoptionsApi { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
     }
 }
 
 test "a path parameter can be a number or a text, and operations share its type" {
-    let url = ClinicsApi.Http.Url {}
+    let api = ClinicsApi { base: "http://x" }
     let named: ClinicId = .Text("st. paul")
-    assert url.get_clinic(named, ["cat", "dog"]) == "/clinics/st.%20paul?kind=cat&kind=dog"
-    assert url.close_clinic(named) == "/clinics/st.%20paul"
-    assert url.get_clinic(.Number(7), []) == "/clinics/7"
+    assert api.get_clinic_request(named, ["cat", "dog"])?.url == "http://x/clinics/st.%20paul?kind=cat&kind=dog"
+    assert api.close_clinic_request(named)?.url == "http://x/clinics/st.%20paul"
+    assert api.get_clinic_request(.Number(7), [])?.url == "http://x/clinics/7"
     assert ClinicId.from_param("7")? == .Number(7)
     assert ClinicId.from_param("7b")? == .Text("7b")
 }
 
-priv layer Photos: PhotosUploadsApi {
-    fn upload_photo(name: str, content_type: UploadPhotoContentType, body: Vec<u8>) -> Vec<u8> {
-        let out: Vec<u8> = []
-        out.push_bytes(std.bytes.of_str("${name} ${content_type.to_wire()} ${body.len()}"))
-        out
-    }
-}
-
 test "a binary body goes out with its content type" {
     assert UPLOADS_BASE_URL == "https://uploads.petstore.example"
-    provide { Photos, PhotosUploadsApi.Http.App } { provide { http.Call.Loopback } {
-        let api = PhotosUploadsApi.Http.Client { base: "http://local" }
-        let stored = api.upload_photo("mia", .ImageJpeg, [255u8, 0u8, 216u8])?
-        assert std.text.from_utf8(stored)? == "mia image/jpeg 3"
-    } }
-}
-
-/// Answers with what it was sent.
-priv layer Clinics: ClinicsApi {
-    fn get_clinic(clinic: ClinicId, kind: Vec<str>) { () }
-    fn close_clinic(clinic: ClinicId) { () }
-    fn send_record_multipart(clinic: ClinicId, content_type: str, body: Vec<u8>, urgent: Option<bool>) -> str {
-        "${clinic} ${urgent} ${content_type}\n${std.text.from_utf8(body) ?? "not text"}"
-    }
+    let request = PhotosUploadsApi { base: UPLOADS_BASE_URL }.upload_photo_request("mia", .ImageJpeg, [255u8, 0u8, 216u8])?
+    assert request.url == "https://uploads.petstore.example/photos/mia"
+    assert request.headers.get("Content-Type") == .Some("image/jpeg")
+    assert request.body is .Bytes(data) && data == [255u8, 0u8, 216u8]
 }
 
 test "a multipart body carries fields and files" {
-    provide { Clinics, ClinicsApi.Http.App } { provide { http.Call.Loopback } {
-        let api = ClinicsApi.Http.Client { base: "http://local" }
-        let record = SendRecordRequest {
-            pet: "Mia", kind: .Some(.XRay),
-            record: FilePart { name: "a\"b\r\nX: 1.txt", data: [104u8, 105u8], content_type: "text/plain" },
-            scans: .Some([FilePart { name: "1.png", data: [49u8] }, FilePart { name: "2.png", data: [] }]),
-            tags: .Some(["x", "y"]), note: .Some(.None),
-            visit: .Some(SendRecordRequestVisit { day: .Some("mon"), floor: .Some(2) }),
-            owner: .Some(SendRecordRequestOwner { name: .Some("Jo") }),
-        }
-        let sent = api.send_record(.Number(7), record, .Some(true))?
-        let pieces = sent.replace("\r\n", "\n").split("--bopenapi-part-0")
-        assert pieces[0] == "7 Option.Some { value: true } multipart/form-data; boundary=bopenapi-part-0\n"
-        let expected: Vec<str> = [
-            "name=\"pet\"\n\nMia",
-            "name=\"kind\"\n\nx-ray",
-            "name=\"record\"; filename=\"a%22b%0D%0AX: 1.txt\"\nContent-Type: text/plain\n\nhi",
-            "name=\"scans\"; filename=\"1.png\"\nContent-Type: application/octet-stream\n\n1",
-            "name=\"scans\"; filename=\"2.png\"\nContent-Type: application/octet-stream\n\n",
-            "name=\"tags\"\n\nx",
-            "name=\"tags\"\n\ny",
-            "name=\"visit[day]\"\n\nmon",
-            "name=\"visit[floor]\"\n\n2",
-            "name=\"owner\"\nContent-Type: application/json\n\n{\"name\":\"Jo\"}",
-            "name=\"note\"\n\n",
-        ]
-        for i in 0..expected.len() { assert pieces[i + 1] == "\nContent-Disposition: form-data; ${expected[i]}\n" }
-        assert pieces.len() == expected.len() + 2 && pieces[expected.len() + 1] == "--\n"
-    } }
+    let record = SendRecordRequest {
+        pet: "Mia", kind: .Some(.XRay),
+        record: FilePart { name: "a\"b\r\nX: 1.txt", data: [104u8, 105u8], content_type: "text/plain" },
+        scans: .Some([FilePart { name: "1.png", data: [49u8] }, FilePart { name: "2.png", data: [] }]),
+        tags: .Some(["x", "y"]), note: .Some(.None),
+        visit: .Some(SendRecordRequestVisit { day: .Some("mon"), floor: .Some(2) }),
+        owner: .Some(SendRecordRequestOwner { name: .Some("Jo") }),
+    }
+    let request = ClinicsApi { base: "http://x" }.send_record_request(.Number(7), record, .Some(true))?
+    assert request.url == "http://x/clinics/7/records?urgent=true"
+    assert request.headers.get("Content-Type") == .Some("multipart/form-data; boundary=bopenapi-part-0")
+    let .Bytes(data) = request.body else { fail std.NotFound {} }
+    let sent = std.text.from_utf8(data)?
+    let pieces = sent.replace("\r\n", "\n").split("--bopenapi-part-0")
+    assert pieces[0] == ""
+    let expected: Vec<str> = [
+        "name=\"pet\"\n\nMia",
+        "name=\"kind\"\n\nx-ray",
+        "name=\"record\"; filename=\"a%22b%0D%0AX: 1.txt\"\nContent-Type: text/plain\n\nhi",
+        "name=\"scans\"; filename=\"1.png\"\nContent-Type: application/octet-stream\n\n1",
+        "name=\"scans\"; filename=\"2.png\"\nContent-Type: application/octet-stream\n\n",
+        "name=\"tags\"\n\nx",
+        "name=\"tags\"\n\ny",
+        "name=\"visit[day]\"\n\nmon",
+        "name=\"visit[floor]\"\n\n2",
+        "name=\"owner\"\nContent-Type: application/json\n\n{\"name\":\"Jo\"}",
+        "name=\"note\"\n\n",
+    ]
+    for i in 0..expected.len() { assert pieces[i + 1] == "\nContent-Disposition: form-data; ${expected[i]}\n" }
+    assert pieces.len() == expected.len() + 2 && pieces[expected.len() + 1] == "--\n"
 }
 
 test "a file that contains the boundary gets another one" {

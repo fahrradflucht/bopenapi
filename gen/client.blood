@@ -1,0 +1,259 @@
+/// Writes each service as a client: a struct with the base URL, and two methods per operation. One
+/// builds the request, and the other sends it and decodes the response.
+namespace bopenapi.gen
+
+priv fn param_text(decls: Vec<Decl>, p: Param) -> str {
+    let base = type_text(decls, p.ty)
+    let ty = if p.required || p.ty is .List(_) { base } else { "Option<${base}>" }
+    "${p.name}: ${ty}"
+}
+
+priv fn operation_doc_lines(mut out: str, decls: Vec<Decl>, op: Operation) {
+    doc_lines(mut out, "", op.doc)
+    if op.errors.is_empty() { return }
+    let cases = ["${e.status} `${type_text(decls, e.ty)}`" for e in op.errors]
+    if !op.doc.is_empty() { line(mut out, "///") }
+    line(mut out, "/// Error bodies: ${std.text.join(cases, ", ")}.")
+}
+
+/// `wanted` as the name of a local variable or receiver, changed if a parameter already has it.
+priv fn free_name(op: Operation, wanted: str) -> str {
+    let name = wanted.clone()
+    while op.params.any(|p| p.name == name) || (op.body.is_some() && op.body_name == name) { name = "api_${name}" }
+    name
+}
+
+/// `head` with its parameters, on one line if they fit.
+priv fn signature(mut out: str, head: str, args: Vec<str>, tail: str) {
+    let short = "${head}(${std.text.join(args, ", ")})${tail}"
+    if short.len() <= 120 { line(mut out, short); return }
+    line(mut out, "${head}(")
+    for arg in args { line(mut out, "    ${arg},") }
+    line(mut out, ")${tail}")
+}
+
+/// Writes `call` once for a required parameter, if it is there for an optional one, and per item of a
+/// list. `call` gets the value in place of `@`.
+priv fn emit_each(mut out: str, op: Operation, p: Param, call: str) {
+    if p.ty is .List(_) {
+        let item = free_name(op, "item")
+        line(mut out, "    for ${item} in ${p.name} { ${call.replace("@", item)} }")
+    } else if p.required {
+        line(mut out, "    ${call.replace("@", p.name)}")
+    } else {
+        let value = free_name(op, "value")
+        line(mut out, "    if ${p.name} is .Some(${value}) { ${call.replace("@", value)} }")
+    }
+}
+
+/// The method that builds the request of `op`.
+priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) {
+    let api = free_name(op, "api")
+    let request = free_name(op, "request")
+    line(mut out, "")
+    line(mut out, "/// The request that `${op.name}` sends.")
+    signature(mut out, "pub fn ${service}.${op.request_name}", args, " -> http.ClientRequest fails { http.ClientError } {")
+
+    let path = quoted(op.path.literals[0])
+    if op.path.params.len() > 0 {
+        let first = path
+        path = free_name(op, "path")
+        line(mut out, "    let ${path} = ${first}")
+        for i in 0..op.path.params.len() {
+            line(mut out, "    push_segment(mut ${path}, ${op.path.params[i]})")
+            let literal = op.path.literals[i + 1]
+            if !literal.is_empty() { line(mut out, "    ${path}.push(${quoted(literal)})") }
+        }
+    }
+    let query = "\"\""
+    if op.params.any(|p| p.place is .Query | .Bracketed) {
+        query = free_name(op, "query_text")
+        let start = "\"\""
+        for p in op.params { if p.place is .Bracketed { start = "${p.name}.to_form()" } }
+        line(mut out, "    let ${query} = ${start}")
+        for p in op.params {
+            if p.place is .Query { emit_each(mut out, op, p, "push_query(mut ${query}, ${quoted(p.wire)}, @)") }
+        }
+    }
+    let variant = pascal(op.method)
+    let start = "new_request(.${variant}, ${api}.base, ${path}, ${query}, ${api}.max_response_bytes)?"
+    if op.body.is_none() && !op.params.any(|p| p.place is .Header | .Cookie) {
+        line(mut out, "    ${start}")
+        line(mut out, "}")
+        return
+    }
+    line(mut out, "    let ${request} = ${start}")
+    for p in op.params {
+        if p.place is .Header { emit_each(mut out, op, p, "set_header(mut ${request}, ${quoted(p.wire)}, @)?") }
+        if p.place is .Cookie { emit_each(mut out, op, p, "add_cookie(mut ${request}, ${quoted(p.wire)}, @)?") }
+    }
+    if op.body is .Some(body) {
+        match body.format {
+            .Json => line(mut out, "    ${request}.with_json(${op.body_name})")
+            .Raw => line(mut out, "    ${request}.with_bytes_body(${op.body_name}.clone())")
+            .Form => {
+                line(mut out, "    set_header(mut ${request}, \"Content-Type\", \"application/x-www-form-urlencoded\")?")
+                line(mut out, "    ${request}.with_text_body(${op.body_name}.to_form())")
+            }
+            .Multipart => {
+                let media = free_name(op, "content_type")
+                let content = free_name(op, "content")
+                line(mut out, "    let (${media}, ${content}) = ${op.body_name}.to_multipart()")
+                line(mut out, "    set_header(mut ${request}, \"Content-Type\", ${media})?")
+                line(mut out, "    ${request}.with_bytes_body(move ${content})")
+            }
+        }
+    } else {
+        line(mut out, "    ${request}")
+    }
+    line(mut out, "}")
+}
+
+priv fn emit_operation(mut out: str, decls: Vec<Decl>, service: str, op: Operation) {
+    let api = free_name(op, "api")
+    let args: Vec<str> = ["${api}: ${service}"]
+    let sent: Vec<str> = []
+    for p in op.params { if p.required { args.push(param_text(decls, p)); sent.push(p.name.clone()) } }
+    if op.body is .Some(body) {
+        args.push("${op.body_name}: ${type_text(decls, body.ty)}")
+        sent.push(op.body_name.clone())
+    }
+    for p in op.params { if !p.required { args.push(param_text(decls, p)); sent.push(p.name.clone()) } }
+
+    line(mut out, "")
+    operation_doc_lines(mut out, decls, op)
+    let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
+    signature(mut out, "pub fn ${service}.${op.name}", args, "${returns} needs { http.Call } fails { http.ClientError } {")
+    let response = "http.Call.execute(${api}.${op.request_name}(${std.text.join(sent, ", ")})?)?"
+    let ok = "${response}.filter_status_ok()?"
+    line(mut out, match op.returns {
+        .Unit => "    let _ = ${ok}"
+        .Raw => "    ${response}"
+        .Bytes => "    ${ok}.body"
+        .Str if op.returns_text => "    ${ok}.text()?"
+        _ => "    ${ok}.json<${type_text(decls, op.returns)}>()?"
+    })
+    line(mut out, "}")
+    emit_request(mut out, service, op, args)
+}
+
+priv fn emit_client(mut out: str, model: Model, service: Service) {
+    line(mut out, "")
+    doc_lines(mut out, "", service.doc)
+    let note = server_note(model, service)
+    if !note.is_empty() {
+        if !service.doc.is_empty() { line(mut out, "///") }
+        line(mut out, "/// ${note}")
+    }
+    line(mut out, "pub struct ${service.name} {")
+    line(mut out, "    /// The URL that every path is added to.")
+    line(mut out, "    pub base: str,")
+    line(mut out, "    /// A longer response fails with `http.ResponseError.BodyTooLarge`.")
+    line(mut out, "    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,")
+    line(mut out, "}")
+    for op in service.operations { emit_operation(mut out, model.decls, service.name, op) }
+}
+
+/// The functions that the clients in `services` call.
+priv fn emit_client_support(mut out: str, services: Vec<Service>) {
+    let has_segment = false
+    let has_query = false
+    let has_header = false
+    let has_cookie = false
+    for service in services {
+        for op in service.operations {
+            for p in op.params {
+                match p.place {
+                    .Path => has_segment = true
+                    .Query => has_query = true
+                    .Header => has_header = true
+                    .Cookie => has_cookie = true
+                    .Bracketed => ()
+                }
+            }
+            if op.body is .Some(body) && body.format is .Form | .Multipart { has_header = true }
+        }
+    }
+    if services.any(|s| s.operations.len() > 0) { out.push(REQUEST_SUPPORT) }
+    if has_segment { out.push(SEGMENT_SUPPORT) }
+    if has_query { out.push(QUERY_SUPPORT) }
+    if has_header || has_cookie { out.push(HEADER_SUPPORT) }
+    if has_cookie { out.push(COOKIE_SUPPORT) }
+}
+
+priv const REQUEST_SUPPORT: str = """
+
+priv fn new_request(
+    method: http.Method,
+    base: str,
+    path: str,
+    query: str,
+    max_response_bytes: u64,
+) -> http.ClientRequest fails { http.ClientError } {
+    if base.contains("?") || base.contains("#") {
+        fail http.ClientError.Request {
+            method, url: base.clone(), kind: .InvalidUrl("the base URL can't have a query or fragment"),
+        }
+    }
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let url = "$${base[..end]}$${path}"
+    if !query.is_empty() { url.push("?$${query}") }
+    http.ClientRequest.new(method, url).with_max_response_bytes(max_response_bytes)
+}
+"""
+
+priv const SEGMENT_SUPPORT: str = """
+
+/// Appends a path parameter. `.` and `..` are escaped too, because they would change the path.
+priv fn push_segment<T: http.ParamValue>(mut path: str, value: T) {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    if text == "." || text == ".." { path.push(text.replace(".", "%2E")) }
+    else { std.url.encode_component(mut path, text) }
+}
+"""
+
+priv const QUERY_SUPPORT: str = """
+
+priv fn push_query<T: http.ParamValue>(mut query: str, name: str, value: T) {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    if !query.is_empty() { query.push("&") }
+    std.url.encode_component(mut query, name)
+    query.push("=")
+    std.url.encode_component(mut query, text)
+}
+"""
+
+priv const HEADER_SUPPORT: str = """
+
+priv fn set_header<T: http.ParamValue>(mut request: http.ClientRequest, name: str, value: T) fails { http.ClientError } {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    try { request.headers.set(name, text)? } catch {
+        err => fail http.ClientError.Request { method: request.method, url: request.url.clone(), kind: .InvalidHeader(err) }
+    }
+}
+"""
+
+priv const COOKIE_SUPPORT: str = """
+
+/// Adds a cookie. A value with a byte that cookies can't hold, such as `;`, is refused.
+priv fn add_cookie<T: http.ParamValue>(mut request: http.ClientRequest, name: str, value: T) fails { http.ClientError } {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        if byte <= ' ' || byte >= 127 || byte == '"' || byte == ',' || byte == ';' || byte == '\\\\' {
+            fail http.ClientError.Request {
+                method: request.method, url: request.url.clone(),
+                kind: .InvalidHeader(http.InvalidHeader.BadValueByte { name: "Cookie", at, byte }),
+            }
+        }
+    }
+    let earlier = request.headers.get("Cookie") ?? ""
+    let start = if earlier.is_empty() { "" } else { "$${earlier}; " }
+    set_header(mut request, "Cookie", "$${start}$${name}=$${text}")?
+}
+"""

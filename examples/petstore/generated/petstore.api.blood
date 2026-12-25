@@ -8,6 +8,46 @@ pub const BASE_URL: str = "https://eu.petstore.example/v1"
 /// The server of `PhotosUploadsApi`.
 pub const UPLOADS_BASE_URL: str = "https://uploads.petstore.example"
 
+priv fn new_request(
+    method: http.Method,
+    base: str,
+    path: str,
+    query: str,
+    max_response_bytes: u64,
+) -> http.ClientRequest fails { http.ClientError } {
+    if base.contains("?") || base.contains("#") {
+        fail http.ClientError.Request {
+            method, url: base.clone(), kind: .InvalidUrl("the base URL can't have a query or fragment"),
+        }
+    }
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let url = "${base[..end]}${path}"
+    if !query.is_empty() { url.push("?${query}") }
+    http.ClientRequest.new(method, url).with_max_response_bytes(max_response_bytes)
+}
+/// Appends a path parameter. `.` and `..` are escaped too, because they would change the path.
+priv fn push_segment<T: http.ParamValue>(mut path: str, value: T) {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    if text == "." || text == ".." { path.push(text.replace(".", "%2E")) }
+    else { std.url.encode_component(mut path, text) }
+}
+priv fn push_query<T: http.ParamValue>(mut query: str, name: str, value: T) {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    if !query.is_empty() { query.push("&") }
+    std.url.encode_component(mut query, name)
+    query.push("=")
+    std.url.encode_component(mut query, text)
+}
+priv fn set_header<T: http.ParamValue>(mut request: http.ClientRequest, name: str, value: T) fails { http.ClientError } {
+    let text = ""
+    http.ParamValue.write_param(value, mut text)
+    try { request.headers.set(name, text)? } catch {
+        err => fail http.ClientError.Request { method: request.method, url: request.url.clone(), kind: .InvalidHeader(err) }
+    }
+}
 /// A number in a path, query, header or cookie.
 @derive(Copy, Eq, Show)
 pub struct NumberParam { pub value: f64 }
@@ -22,38 +62,37 @@ impl http.ParamValue for NumberParam {
 
 /// Appends the JSON object `text` as form fields. Properties in `bracketed` become `a[b]=1` and
 /// `a[0]=1` at any depth. Of the others, a list repeats its key and an object is sent as JSON.
-priv fn form_fields(text: str, bracketed: Vec<str>, mut out: str, mut has_any: bool) {
+priv fn form_fields(text: str, bracketed: Vec<str>, mut out: str) {
     let tree = try { std.json.decode<std.json.Value>(text)? } catch {
         std.json.Bad { .. } => { assert false; std.json.Value.Null }
     }
     let .Object { keys, values } = tree else { assert false; return () }
     for i in 0..keys.len() {
         if bracketed.contains(keys[i]) {
-            bracket_fields(keys[i], values[i], mut out, mut has_any)
+            bracket_fields(keys[i], values[i], mut out)
         } else if values[i] is .List(items) {
-            for k in 0..items.len() { form_field(keys[i], items[k], mut out, mut has_any) }
+            for k in 0..items.len() { form_field(keys[i], items[k], mut out) }
         } else {
-            form_field(keys[i], values[i], mut out, mut has_any)
+            form_field(keys[i], values[i], mut out)
         }
     }
 }
 
-priv fn bracket_fields(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
+priv fn bracket_fields(name: str, value: std.json.Value, mut out: str) {
     match value {
         .Object { keys, values } => {
-            for i in 0..keys.len() { bracket_fields("${name}[${keys[i]}]", values[i], mut out, mut has_any) }
+            for i in 0..keys.len() { bracket_fields("${name}[${keys[i]}]", values[i], mut out) }
         }
         .List { items } => {
-            for i in 0..items.len() { bracket_fields("${name}[${i}]", items[i], mut out, mut has_any) }
+            for i in 0..items.len() { bracket_fields("${name}[${i}]", items[i], mut out) }
         }
-        _ => form_field(name, value, mut out, mut has_any)
+        _ => form_field(name, value, mut out)
     }
 }
 
 /// Appends one field. `null` is sent as an empty value.
-priv fn form_field(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
-    if has_any { out.push("&") }
-    has_any = true
+priv fn form_field(name: str, value: std.json.Value, mut out: str) {
+    if !out.is_empty() { out.push("&") }
     std.url.encode_form(mut out, name)
     out.push("=")
     match value {
@@ -916,20 +955,15 @@ pub struct ListAdoptionsQuery {
     pub expand: Option<Vec<str>> = .None,
 }
 
-impl http.Query for ListAdoptionsQuery {
-    fn from_query(_raw: str) -> Self fails { http.QueryError } {
-        fail http.QueryError.MalformedQuery { at: 0, detail: "bopenapi writes forms, but does not read them" }
-    }
-    fn from_query_pairs(_pairs: [(str, str)]) -> Self fails { http.QueryError } {
-        fail http.QueryError.MalformedQuery { at: 0, detail: "bopenapi writes forms, but does not read them" }
-    }
-    fn write_query(value: Self, mut out: str, mut has_any: bool) {
-        let bracketed: Vec<str> = [
-            "created",
-            "expand",
-        ]
-        form_fields(std.json.encode(value), bracketed, mut out, mut has_any)
-    }
+/// The value as URL-encoded form fields.
+pub fn ListAdoptionsQuery.to_form(value: ListAdoptionsQuery) -> str {
+    let out = ""
+    let bracketed: Vec<str> = [
+        "created",
+        "expand",
+    ]
+    form_fields(std.json.encode(value), bracketed, mut out)
+    out
 }
 
 @derive(std.Json, Eq, Show)
@@ -948,26 +982,16 @@ pub struct CreateAdoptionRequest {
     pub address: Option<CreateAdoptionRequestAddress> = .None,
 }
 
-impl http.Query for CreateAdoptionRequest {
-    fn from_query(_raw: str) -> Self fails { http.QueryError } {
-        fail http.QueryError.MalformedQuery { at: 0, detail: "bopenapi writes forms, but does not read them" }
-    }
-    fn from_query_pairs(_pairs: [(str, str)]) -> Self fails { http.QueryError } {
-        fail http.QueryError.MalformedQuery { at: 0, detail: "bopenapi writes forms, but does not read them" }
-    }
-    fn write_query(value: Self, mut out: str, mut has_any: bool) {
-        let bracketed: Vec<str> = [
-            "home",
-            "visits",
-        ]
-        form_fields(std.json.encode(value), bracketed, mut out, mut has_any)
-    }
+/// The value as URL-encoded form fields.
+pub fn CreateAdoptionRequest.to_form(value: CreateAdoptionRequest) -> str {
+    let out = ""
+    let bracketed: Vec<str> = [
+        "home",
+        "visits",
+    ]
+    form_fields(std.json.encode(value), bracketed, mut out)
+    out
 }
-
-/// The response of `get_nickname`.
-@derive(std.Json, Eq, Show)
-@std.Json(transparent)
-pub struct GetNicknameResponse { pub value: Option<str> }
 
 @derive(std.Json, Copy, Eq, Show)
 pub struct ListAdoptionsCreatedObject {
@@ -999,95 +1023,287 @@ pub struct CreateAdoptionRequestAddress {
     pub city: Option<str> = .None,
 }
 
-@derive(http.Api)
-pub service ClinicsApi {
-    /// What the client method `send_record` sends: a finished multipart body and its `Content-Type`.
-    @http.post(path: "/clinics/{clinic}/records", status: 200)
-    @http.query_params(urgent: "urgent")
-    @http.headers(content_type: "Content-Type")
-    @http.raw_body(body)
-    fn send_record_multipart(clinic: ClinicId, content_type: str, body: Vec<u8>, urgent: Option<bool>) -> str
-
-    @http.get(path: "/clinics/{clinic}", status: 204)
-    @http.query_params(kind: "kind")
-    fn get_clinic(clinic: ClinicId, kind: Vec<str>)
-
-    @http.delete(path: "/clinics/{clinic}", status: 204)
-    fn close_clinic(clinic: ClinicId)
+pub struct ClinicsApi {
+    /// The URL that every path is added to.
+    pub base: str,
+    /// A longer response fails with `http.ResponseError.BodyTooLarge`.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
 }
 
 /// Sends a health record with its scans.
-pub fn ClinicsApi.Http.Client.send_record(
-    client: ClinicsApi.Http.Client,
+pub fn ClinicsApi.send_record(
+    api: ClinicsApi,
     clinic: ClinicId,
     body: SendRecordRequest,
     urgent: Option<bool>,
 ) -> str needs { http.Call } fails { http.ClientError } {
-    let (multipart_type, multipart_bytes) = body.to_multipart()
-    client.send_record_multipart(clinic, multipart_type, multipart_bytes, urgent)?
+    http.Call.execute(api.send_record_request(clinic, body, urgent)?)?.filter_status_ok()?.text()?
+}
+
+/// The request that `send_record` sends.
+pub fn ClinicsApi.send_record_request(
+    api: ClinicsApi,
+    clinic: ClinicId,
+    body: SendRecordRequest,
+    urgent: Option<bool>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/clinics/"
+    push_segment(mut path, clinic)
+    path.push("/records")
+    let query_text = ""
+    if urgent is .Some(value) { push_query(mut query_text, "urgent", value) }
+    let request = new_request(.Post, api.base, path, query_text, api.max_response_bytes)?
+    let (content_type, content) = body.to_multipart()
+    set_header(mut request, "Content-Type", content_type)?
+    request.with_bytes_body(move content)
+}
+
+pub fn ClinicsApi.get_clinic(
+    api: ClinicsApi,
+    clinic: ClinicId,
+    kind: Vec<str>,
+) needs { http.Call } fails { http.ClientError } {
+    let _ = http.Call.execute(api.get_clinic_request(clinic, kind)?)?.filter_status_ok()?
+}
+
+/// The request that `get_clinic` sends.
+pub fn ClinicsApi.get_clinic_request(
+    api: ClinicsApi,
+    clinic: ClinicId,
+    kind: Vec<str>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/clinics/"
+    push_segment(mut path, clinic)
+    let query_text = ""
+    for item in kind { push_query(mut query_text, "kind", item) }
+    new_request(.Get, api.base, path, query_text, api.max_response_bytes)?
+}
+
+pub fn ClinicsApi.close_clinic(api: ClinicsApi, clinic: ClinicId) needs { http.Call } fails { http.ClientError } {
+    let _ = http.Call.execute(api.close_clinic_request(clinic)?)?.filter_status_ok()?
+}
+
+/// The request that `close_clinic` sends.
+pub fn ClinicsApi.close_clinic_request(
+    api: ClinicsApi,
+    clinic: ClinicId,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/clinics/"
+    push_segment(mut path, clinic)
+    new_request(.Delete, api.base, path, "", api.max_response_bytes)?
 }
 
 /// These operations use a server of their own: pass `UPLOADS_BASE_URL` as `base`.
-@derive(http.Api)
-pub service PhotosUploadsApi {
-    @http.put(path: "/photos/{name}", status: 200)
-    @http.headers(content_type: "Content-Type")
-    @http.raw_body(body)
-    fn upload_photo(name: str, content_type: UploadPhotoContentType, body: Vec<u8>) -> Vec<u8>
+pub struct PhotosUploadsApi {
+    /// The URL that every path is added to.
+    pub base: str,
+    /// A longer response fails with `http.ResponseError.BodyTooLarge`.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
 }
 
-@derive(http.Api)
-pub service AdoptionsApi {
-    @http.get(path: "/adoptions", status: 200)
-    @http.query_params(limit: "limit")
-    @http.query_struct(query)
-    fn list_adoptions(query: ListAdoptionsQuery, limit: Option<i64>) -> Vec<str>
+pub fn PhotosUploadsApi.upload_photo(
+    api: PhotosUploadsApi,
+    name: str,
+    content_type: UploadPhotoContentType,
+    body: Vec<u8>,
+) -> Vec<u8> needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.upload_photo_request(name, content_type, body)?)?.filter_status_ok()?.body
+}
 
-    @http.post(path: "/adoptions", status: 204)
-    @http.form(body)
-    fn create_adoption(body: CreateAdoptionRequest)
+/// The request that `upload_photo` sends.
+pub fn PhotosUploadsApi.upload_photo_request(
+    api: PhotosUploadsApi,
+    name: str,
+    content_type: UploadPhotoContentType,
+    body: Vec<u8>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/photos/"
+    push_segment(mut path, name)
+    let request = new_request(.Put, api.base, path, "", api.max_response_bytes)?
+    set_header(mut request, "Content-Type", content_type)?
+    request.with_bytes_body(body.clone())
+}
+
+pub struct AdoptionsApi {
+    /// The URL that every path is added to.
+    pub base: str,
+    /// A longer response fails with `http.ResponseError.BodyTooLarge`.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+}
+
+pub fn AdoptionsApi.list_adoptions(
+    api: AdoptionsApi,
+    query: ListAdoptionsQuery,
+    limit: Option<i64>,
+) -> Vec<str> needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.list_adoptions_request(query, limit)?)?.filter_status_ok()?.json<Vec<str>>()?
+}
+
+/// The request that `list_adoptions` sends.
+pub fn AdoptionsApi.list_adoptions_request(
+    api: AdoptionsApi,
+    query: ListAdoptionsQuery,
+    limit: Option<i64>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let query_text = query.to_form()
+    if limit is .Some(value) { push_query(mut query_text, "limit", value) }
+    new_request(.Get, api.base, "/adoptions", query_text, api.max_response_bytes)?
+}
+
+pub fn AdoptionsApi.create_adoption(
+    api: AdoptionsApi,
+    body: CreateAdoptionRequest,
+) needs { http.Call } fails { http.ClientError } {
+    let _ = http.Call.execute(api.create_adoption_request(body)?)?.filter_status_ok()?
+}
+
+/// The request that `create_adoption` sends.
+pub fn AdoptionsApi.create_adoption_request(
+    api: AdoptionsApi,
+    body: CreateAdoptionRequest,
+) -> http.ClientRequest fails { http.ClientError } {
+    let request = new_request(.Post, api.base, "/adoptions", "", api.max_response_bytes)?
+    set_header(mut request, "Content-Type", "application/x-www-form-urlencoded")?
+    request.with_text_body(body.to_form())
 }
 
 /// Everything about the animals.
-@derive(http.Api)
-pub service PetsApi {
-    /// List pets
-    /// Returns pets in the order they arrived.
-    ///
-    /// Error bodies: default `Error`.
-    @http.get(path: "/pets", status: 200)
-    @http.query_params(type_param: "type", tag: "tag", status: "status", max_weight: "max-weight")
-    @http.headers(x_tenant: "X-Tenant")
-    fn list_pets(
-        type_param: str,
-        x_tenant: Option<str>,
-        tag: Vec<str>,
-        status: Option<Status>,
-        max_weight: Option<NumberParam>,
-    ) -> Vec<Pet>
-
-    @http.post(path: "/pets", status: 201)
-    @http.headers(x_tenant: "X-Tenant")
-    @http.body(body)
-    fn create_pet(body: Pet, x_tenant: Option<str>) -> Pet
-
-    /// Error bodies: 404 `Error`.
-    @http.get(path: "/pets/{pet_id}", status: 200)
-    fn get_pet(pet_id: str) -> Pet
-
-    @http.patch(path: "/pets/{pet_id}", status: 200)
-    @http.body(body)
-    fn update_pet(pet_id: str, body: PetPatch) -> Pet
-
-    @http.delete(path: "/pets/{pet_id}", status: 204)
-    fn delete_pet(pet_id: str)
-
-    @http.get(path: "/pets/{pet_id}/nickname", status: 200)
-    fn get_nickname(pet_id: str) -> GetNicknameResponse
+pub struct PetsApi {
+    /// The URL that every path is added to.
+    pub base: str,
+    /// A longer response fails with `http.ResponseError.BodyTooLarge`.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
 }
 
-@derive(http.Api)
-pub service DefaultApi {
-    @http.post(path: "/jobs/{id}:cancel", status: 200)
-    fn post_jobs_id_cancel(id: i64) -> http.Response
+/// List pets
+/// Returns pets in the order they arrived.
+///
+/// Error bodies: default `Error`.
+pub fn PetsApi.list_pets(
+    api: PetsApi,
+    type_param: str,
+    x_tenant: Option<str>,
+    tag: Vec<str>,
+    status: Option<Status>,
+    max_weight: Option<NumberParam>,
+) -> Vec<Pet> needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.list_pets_request(type_param, x_tenant, tag, status, max_weight)?)?.filter_status_ok()?.json<Vec<Pet>>()?
+}
+
+/// The request that `list_pets` sends.
+pub fn PetsApi.list_pets_request(
+    api: PetsApi,
+    type_param: str,
+    x_tenant: Option<str>,
+    tag: Vec<str>,
+    status: Option<Status>,
+    max_weight: Option<NumberParam>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let query_text = ""
+    push_query(mut query_text, "type", type_param)
+    for item in tag { push_query(mut query_text, "tag", item) }
+    if status is .Some(value) { push_query(mut query_text, "status", value) }
+    if max_weight is .Some(value) { push_query(mut query_text, "max-weight", value) }
+    let request = new_request(.Get, api.base, "/pets", query_text, api.max_response_bytes)?
+    if x_tenant is .Some(value) { set_header(mut request, "X-Tenant", value)? }
+    request
+}
+
+pub fn PetsApi.create_pet(
+    api: PetsApi,
+    body: Pet,
+    x_tenant: Option<str>,
+) -> Pet needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.create_pet_request(body, x_tenant)?)?.filter_status_ok()?.json<Pet>()?
+}
+
+/// The request that `create_pet` sends.
+pub fn PetsApi.create_pet_request(
+    api: PetsApi,
+    body: Pet,
+    x_tenant: Option<str>,
+) -> http.ClientRequest fails { http.ClientError } {
+    let request = new_request(.Post, api.base, "/pets", "", api.max_response_bytes)?
+    if x_tenant is .Some(value) { set_header(mut request, "X-Tenant", value)? }
+    request.with_json(body)
+}
+
+/// Error bodies: 404 `Error`.
+pub fn PetsApi.get_pet(api: PetsApi, pet_id: str) -> Pet needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.get_pet_request(pet_id)?)?.filter_status_ok()?.json<Pet>()?
+}
+
+/// The request that `get_pet` sends.
+pub fn PetsApi.get_pet_request(api: PetsApi, pet_id: str) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/pets/"
+    push_segment(mut path, pet_id)
+    new_request(.Get, api.base, path, "", api.max_response_bytes)?
+}
+
+pub fn PetsApi.update_pet(
+    api: PetsApi,
+    pet_id: str,
+    body: PetPatch,
+) -> Pet needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.update_pet_request(pet_id, body)?)?.filter_status_ok()?.json<Pet>()?
+}
+
+/// The request that `update_pet` sends.
+pub fn PetsApi.update_pet_request(
+    api: PetsApi,
+    pet_id: str,
+    body: PetPatch,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/pets/"
+    push_segment(mut path, pet_id)
+    let request = new_request(.Patch, api.base, path, "", api.max_response_bytes)?
+    request.with_json(body)
+}
+
+pub fn PetsApi.delete_pet(api: PetsApi, pet_id: str) needs { http.Call } fails { http.ClientError } {
+    let _ = http.Call.execute(api.delete_pet_request(pet_id)?)?.filter_status_ok()?
+}
+
+/// The request that `delete_pet` sends.
+pub fn PetsApi.delete_pet_request(api: PetsApi, pet_id: str) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/pets/"
+    push_segment(mut path, pet_id)
+    new_request(.Delete, api.base, path, "", api.max_response_bytes)?
+}
+
+pub fn PetsApi.get_nickname(api: PetsApi, pet_id: str) -> Option<str> needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.get_nickname_request(pet_id)?)?.filter_status_ok()?.json<Option<str>>()?
+}
+
+/// The request that `get_nickname` sends.
+pub fn PetsApi.get_nickname_request(api: PetsApi, pet_id: str) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/pets/"
+    push_segment(mut path, pet_id)
+    path.push("/nickname")
+    new_request(.Get, api.base, path, "", api.max_response_bytes)?
+}
+
+pub struct DefaultApi {
+    /// The URL that every path is added to.
+    pub base: str,
+    /// A longer response fails with `http.ResponseError.BodyTooLarge`.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+}
+
+pub fn DefaultApi.post_jobs_id_cancel(
+    api: DefaultApi,
+    id: i64,
+) -> http.ClientResponse needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(api.post_jobs_id_cancel_request(id)?)?
+}
+
+/// The request that `post_jobs_id_cancel` sends.
+pub fn DefaultApi.post_jobs_id_cancel_request(
+    api: DefaultApi,
+    id: i64,
+) -> http.ClientRequest fails { http.ClientError } {
+    let path = "/jobs/"
+    push_segment(mut path, id)
+    path.push(":cancel")
+    new_request(.Post, api.base, path, "", api.max_response_bytes)?
 }

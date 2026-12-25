@@ -17,9 +17,8 @@ priv const TAKEN_TYPES: [str; 14] = [
     "NotFound", "String", "Substring",
 ]
 
-/// Method names `@derive(http.Api)` keeps for itself.
-priv const TAKEN_OPERATIONS: [str; 4] = ["of", "copy", "clone", "to_owned"]
-priv const TAKEN_OPERATIONS_TEXT: str = " of copy clone to_owned "
+/// Method names that every struct already has.
+priv const TAKEN_OPERATIONS: [str; 3] = ["copy", "clone", "to_owned"]
 
 priv fn is_keyword(name: str) -> bool {
     for word in KEYWORDS { if word == name { return true } }

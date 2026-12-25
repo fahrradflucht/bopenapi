@@ -82,25 +82,19 @@ priv fn bracketed_param(mut lo: Lower, op_name: str, move fields: Vec<Field>, mu
     Param { name: claim_name(mut names, "query"), wire: "query", place: .Bracketed, ty: .Named(id), required: true }
 }
 
-/// Lets `@http.form` and `@http.query_struct` send the type.
+/// Writes the function that turns the type into a form.
 priv fn emit_form(mut out: str, name: str, bracketed: Vec<str>) {
-    let refusal = "fail http.QueryError.MalformedQuery { at: 0, detail: \"bopenapi writes forms, but does not read them\" }"
     line(mut out, "")
-    line(mut out, "impl http.Query for ${name} {")
-    line(mut out, "    fn from_query(_raw: str) -> Self fails { http.QueryError } {")
-    line(mut out, "        ${refusal}")
-    line(mut out, "    }")
-    line(mut out, "    fn from_query_pairs(_pairs: [(str, str)]) -> Self fails { http.QueryError } {")
-    line(mut out, "        ${refusal}")
-    line(mut out, "    }")
-    line(mut out, "    fn write_query(value: Self, mut out: str, mut has_any: bool) {")
-    if bracketed.is_empty() { line(mut out, "        let bracketed: Vec<str> = []") } else {
-        line(mut out, "        let bracketed: Vec<str> = [")
-        for key in bracketed { line(mut out, "            ${quoted(key)},") }
-        line(mut out, "        ]")
+    line(mut out, "/// The value as URL-encoded form fields.")
+    line(mut out, "pub fn ${name}.to_form(value: ${name}) -> str {")
+    line(mut out, "    let out = \"\"")
+    if bracketed.is_empty() { line(mut out, "    let bracketed: Vec<str> = []") } else {
+        line(mut out, "    let bracketed: Vec<str> = [")
+        for key in bracketed { line(mut out, "        ${quoted(key)},") }
+        line(mut out, "    ]")
     }
-    line(mut out, "        form_fields(std.json.encode(value), bracketed, mut out, mut has_any)")
-    line(mut out, "    }")
+    line(mut out, "    form_fields(std.json.encode(value), bracketed, mut out)")
+    line(mut out, "    out")
     line(mut out, "}")
 }
 
@@ -109,38 +103,37 @@ priv const FORM_SUPPORT: str = """
 
 /// Appends the JSON object `text` as form fields. Properties in `bracketed` become `a[b]=1` and
 /// `a[0]=1` at any depth. Of the others, a list repeats its key and an object is sent as JSON.
-priv fn form_fields(text: str, bracketed: Vec<str>, mut out: str, mut has_any: bool) {
+priv fn form_fields(text: str, bracketed: Vec<str>, mut out: str) {
     let tree = try { std.json.decode<std.json.Value>(text)? } catch {
         std.json.Bad { .. } => { assert false; std.json.Value.Null }
     }
     let .Object { keys, values } = tree else { assert false; return () }
     for i in 0..keys.len() {
         if bracketed.contains(keys[i]) {
-            bracket_fields(keys[i], values[i], mut out, mut has_any)
+            bracket_fields(keys[i], values[i], mut out)
         } else if values[i] is .List(items) {
-            for k in 0..items.len() { form_field(keys[i], items[k], mut out, mut has_any) }
+            for k in 0..items.len() { form_field(keys[i], items[k], mut out) }
         } else {
-            form_field(keys[i], values[i], mut out, mut has_any)
+            form_field(keys[i], values[i], mut out)
         }
     }
 }
 
-priv fn bracket_fields(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
+priv fn bracket_fields(name: str, value: std.json.Value, mut out: str) {
     match value {
         .Object { keys, values } => {
-            for i in 0..keys.len() { bracket_fields("$${name}[$${keys[i]}]", values[i], mut out, mut has_any) }
+            for i in 0..keys.len() { bracket_fields("$${name}[$${keys[i]}]", values[i], mut out) }
         }
         .List { items } => {
-            for i in 0..items.len() { bracket_fields("$${name}[$${i}]", items[i], mut out, mut has_any) }
+            for i in 0..items.len() { bracket_fields("$${name}[$${i}]", items[i], mut out) }
         }
-        _ => form_field(name, value, mut out, mut has_any)
+        _ => form_field(name, value, mut out)
     }
 }
 
 /// Appends one field. `null` is sent as an empty value.
-priv fn form_field(name: str, value: std.json.Value, mut out: str, mut has_any: bool) {
-    if has_any { out.push("&") }
-    has_any = true
+priv fn form_field(name: str, value: std.json.Value, mut out: str) {
+    if !out.is_empty() { out.push("&") }
     std.url.encode_form(mut out, name)
     out.push("=")
     match value {

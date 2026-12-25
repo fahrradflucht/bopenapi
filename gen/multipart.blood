@@ -1,5 +1,4 @@
-/// `multipart/form-data` bodies. The API derive can't build one, so the operation it sees takes the
-/// finished bytes, and a method on the client turns a struct into them.
+/// `multipart/form-data` bodies.
 namespace bopenapi.gen
 
 /// How one field of a multipart body is written.
@@ -150,33 +149,6 @@ priv fn emit_multipart(mut out: str, name: str, fields: Vec<Field>, rules: Vec<P
     line(mut out, "        if parts.finish() { return (\"multipart/form-data; boundary=$${parts.boundary}\", std.mem.take(mut parts.body)) }")
     line(mut out, "        attempt += 1")
     line(mut out, "    }")
-    line(mut out, "}")
-}
-
-/// The method that callers use instead of the operation the derive sees.
-priv fn emit_multipart_call(mut out: str, decls: Vec<Decl>, service: str, op: Operation) {
-    let .Some(body) = op.body else { return () }
-    let client = "client"
-    for p in op.params { if p.name == client { client = "api_client" } }
-    let args: Vec<str> = ["${client}: ${service}.Http.Client"]
-    let sent: Vec<str> = []
-    for p in op.params {
-        if !p.required { continue }
-        if p.place is .Header && p.wire == "Content-Type" { sent.push("multipart_type"); continue }
-        args.push(param_text(decls, p))
-        sent.push(p.name.clone())
-    }
-    args.push("${op.body_name}: ${type_text(decls, body.ty)}")
-    sent.push("multipart_bytes")
-    for p in op.params { if !p.required { args.push(param_text(decls, p)); sent.push(p.name.clone()) } }
-    line(mut out, "")
-    operation_doc_lines(mut out, "", decls, op)
-    let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
-    line(mut out, "pub fn ${service}.Http.Client.${op.call}(")
-    for arg in args { line(mut out, "    ${arg},") }
-    line(mut out, ")${returns} needs { http.Call } fails { http.ClientError } {")
-    line(mut out, "    let (multipart_type, multipart_bytes) = ${op.body_name}.to_multipart()")
-    line(mut out, "    ${client}.${op.name}(${std.text.join(sent, ", ")})?")
     line(mut out, "}")
 }
 

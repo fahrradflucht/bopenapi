@@ -15,7 +15,7 @@ priv fn type_text(decls: Vec<Decl>, ty: Type) -> str {
     match ty {
         .Unit => "()", .Str => "str", .Bool => "bool",
         .I32 => "i32", .I64 => "i64", .U32 => "u32", .U64 => "u64", .F64 => "f64",
-        .Json => "std.json.Value", .Bytes => "Vec<u8>", .Raw => "http.Response", .NumberParam => "NumberParam",
+        .Json => "std.json.Value", .Bytes => "Vec<u8>", .Raw => "http.ClientResponse", .NumberParam => "NumberParam",
         .List(item) => "Vec<${type_text(decls, item.view())}>",
         .Dict(value) => "std.Map<str, ${type_text(decls, value.view())}>",
         .Maybe(inner) => "Option<${type_text(decls, inner.view())}>",
@@ -284,50 +284,6 @@ priv fn emit_number_param(mut out: str) {
     line(mut out, "}")
 }
 
-priv fn param_text(decls: Vec<Decl>, p: Param) -> str {
-    let base = type_text(decls, p.ty)
-    let ty = if p.required || p.ty is .List(_) { base } else { "Option<${base}>" }
-    "${p.name}: ${ty}"
-}
-
-priv fn emit_bindings(mut out: str, params: Vec<Param>, place: ParamPlace, attr: str) {
-    let binds = ["${p.name}: ${quoted(p.wire)}" for p in params if p.place == place]
-    if binds.len() > 0 { line(mut out, "    @http.${attr}(${std.text.join(binds, ", ")})") }
-}
-
-priv fn operation_doc_lines(mut out: str, pad: str, decls: Vec<Decl>, op: Operation) {
-    doc_lines(mut out, pad, op.doc)
-    if op.errors.is_empty() { return }
-    let cases = ["${e.status} `${type_text(decls, e.ty)}`" for e in op.errors]
-    if !op.doc.is_empty() { line(mut out, "${pad}///") }
-    line(mut out, "${pad}/// Error bodies: ${std.text.join(cases, ", ")}.")
-}
-
-priv fn emit_operation(mut out: str, decls: Vec<Decl>, op: Operation) {
-    line(mut out, "")
-    if op.call.is_empty() { operation_doc_lines(mut out, "    ", decls, op) }
-    else { line(mut out, "    /// What the client method `${op.call}` sends: a finished multipart body and its `Content-Type`.") }
-    line(mut out, "    @http.${op.method}(path: ${quoted(op.path)}, status: ${op.status})")
-    emit_bindings(mut out, op.params, .Query, "query_params")
-    for p in op.params { if p.place is .Bracketed { line(mut out, "    @http.query_struct(${p.name})") } }
-    emit_bindings(mut out, op.params, .Header, "headers")
-    emit_bindings(mut out, op.params, .Cookie, "cookies")
-    let args = [param_text(decls, p) for p in op.params if p.required]
-    if op.body is .Some(body) {
-        let attr = match body.format { .Json => "body", .Form => "form", .Raw | .Multipart => "raw_body" }
-        line(mut out, "    @http.${attr}(${op.body_name})")
-        let sent = if body.format is .Multipart { Type.Bytes } else { body.ty.clone() }
-        args.push("${op.body_name}: ${type_text(decls, sent)}")
-    }
-    for p in op.params { if !p.required { args.push(param_text(decls, p)) } }
-    let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
-    let short = "    fn ${op.name}(${std.text.join(args, ", ")})${returns}"
-    if short.len() <= 110 { line(mut out, short); return }
-    line(mut out, "    fn ${op.name}(")
-    for arg in args { line(mut out, "        ${arg},") }
-    line(mut out, "    )${returns}")
-}
-
 priv fn uses_number_param(model: Model) -> bool {
     for s in model.services { for op in s.operations { for p in op.params {
         if p.ty is .NumberParam || (p.ty is .List(item) && item.view() is .NumberParam) { return true }
@@ -363,27 +319,11 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
         line(mut out, "/// The server of ${std.text.join(users, ", ")}.")
         line(mut out, "pub const ${model.servers[i].constant}: str = ${quoted(model.servers[i].url)}")
     }
+    emit_client_support(mut out, model.services)
     if uses_number_param(model) { emit_number_param(mut out) }
     if model.decls.any(|d| d.used && d.form.is_some()) { out.push(FORM_SUPPORT) }
     if model.decls.any(|d| d.used && d.multipart.is_some()) { out.push(MULTIPART_SUPPORT) }
     for decl in model.decls { if decl.used { emit_decl(mut out, model.decls, decl) } }
-    for service in model.services {
-        line(mut out, "")
-        doc_lines(mut out, "", service.doc)
-        let note = server_note(model, service)
-        if !note.is_empty() {
-            if !service.doc.is_empty() { line(mut out, "///") }
-            line(mut out, "/// ${note}")
-        }
-        line(mut out, "@derive(http.Api)")
-        line(mut out, "pub service ${service.name} {")
-        let body = ""
-        for op in service.operations { emit_operation(mut body, model.decls, op) }
-        out.push(body[1..])
-        line(mut out, "}")
-        for op in service.operations {
-            if !op.call.is_empty() { emit_multipart_call(mut out, model.decls, service.name, op) }
-        }
-    }
+    for service in model.services { emit_client(mut out, model, service) }
     out
 }

@@ -130,17 +130,49 @@ test "a schema can't take a name the generated code needs" {
 }
 
 test "unsupported operations are refused, or left out on request" {
-    let body = "${get_op("/a/{x}...{y}", "operationId: bad, responses: { '204': { description: d } }")}  /b:\n    get: { operationId: good, responses: { '204': { description: d } } }\n"
+    let bad = "operationId: bad, parameters: [ { name: x, in: header, required: true, schema: { type: object } } ], responses: { '204': { description: d } }"
+    let body = "${get_op("/a", bad)}  /b:\n    get: { operationId: good, responses: { '204': { description: d } } }\n"
     let strict = run_on(body, false)
     assert strict.source.is_none()
-    assert messages(strict).contains("two parameters in one segment")
+    assert messages(strict).contains("the parameter `x` is required")
     let loose = run_on(body, true)
-    assert loose.source is .Some(source) && source.contains("fn good()") && !source.contains("fn bad(")
+    assert loose.source is .Some(source) && source.contains("DefaultApi.good(") && !source.contains("DefaultApi.bad(")
+}
+
+test "a path segment can hold several parameters" {
+    let params = "[ { name: x, in: path, required: true, schema: { type: string } }, { name: y, in: path, required: true, schema: { type: integer } } ]"
+    let source = source_of(get_op("/a/{x}...{y}", "operationId: a, parameters: ${params}, responses: { '204': { description: d } }"))
+    assert source.contains("    push_segment(mut path, x)\n    path.push(\"...\")\n    push_segment(mut path, y)\n")
+}
+
+test "a large tag stays one client" {
+    let paths = std.text.join(["  /a${i}:\n    get: { operationId: a${i}, responses: { '204': { description: d } } }\n" for i in 0..600], "")
+    let source = source_of("paths:\n${paths}")
+    assert source.contains("pub struct DefaultApi {") && source.contains("pub fn DefaultApi.a599(")
+    assert !source.contains("DefaultApi2")
+}
+
+test "a JSON text and a plain text are decoded differently" {
+    let json = "'200': { description: d, content: { application/json: { schema: { type: string } } } }"
+    let plain = "description: d, content: { text/plain: {} } }"
+    assert source_of(get_op("/a", "operationId: a, responses: { ${json} }")).contains(".json<str>()?")
+    assert source_of(get_op("/a", "operationId: a, responses: { '200': { ${plain} }")).contains(".text()?")
+    let both = run_on(get_op("/a", "operationId: a, responses: { ${json}, '201': { ${plain} }"), false)
+    assert messages(both).contains("successful responses differ")
+}
+
+test "locals and request methods give way to names from the document" {
+    let params = std.text.join(["{ name: ${n}, in: query, schema: { type: string } }" for n in ["api", "request", "value", "query_text"]], ", ")
+    let more = "  /b:\n    get: { operationId: a_request, responses: { '204': { description: d } } }\n"
+    let source = source_of("${get_op("/a", "operationId: a, parameters: [ ${params} ], responses: { '204': { description: d } }")}${more}")
+    assert source.contains("    api_api: DefaultApi,\n    api: Option<str>,")
+    assert source.contains("if value is .Some(api_value) { push_query(mut api_query_text, \"value\", api_value) }")
+    assert source.contains("/// The request that `a` sends.\npub fn DefaultApi.a_request_2(")
 }
 
 test "an optional parameter that can't be sent is left out with a warning" {
     let made = run_on(get_op("/a", "operationId: a, parameters: [ { name: f, in: query, style: pipeDelimited, schema: { type: array, items: { type: string } } } ], responses: { '204': { description: d } }"), false)
-    assert made.source is .Some(source) && source.contains("fn a()")
+    assert made.source is .Some(source) && source.contains("pub fn DefaultApi.a(api: DefaultApi) needs")
     assert messages(made).contains("`f` is left out")
 }
 
@@ -150,10 +182,10 @@ priv fn form_op(properties: str, encoding: str) -> str {
     "paths:\n  /a:\n    post: { operationId: a, requestBody: { required: true, content: { ${media} } }, responses: { '204': { description: d } } }\n"
 }
 
-test "form bodies use the form attribute and support code appears only when needed" {
+test "form bodies are written as forms, and support code appears only when needed" {
     let source = source_of(form_op("x: { type: string }", ""))
-    assert source.contains("@http.form(body)")
-    assert source.contains("impl http.Query for ARequest {")
+    assert source.contains("with_text_body(body.to_form())")
+    assert source.contains("pub fn ARequest.to_form(")
     assert source.contains("priv fn form_fields(")
     assert !source_of(get_op("/a", "responses: { '204': { description: d } }")).contains("form_fields")
 }
@@ -176,7 +208,7 @@ test "form encodings that would change the text are refused, harmless ones are n
 test "JSON is preferred over a form" {
     let schema = "{ schema: { type: object, properties: { x: { type: string } } } }"
     let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { application/x-www-form-urlencoded: ${schema}, application/json: ${schema} } }, responses: { '204': { description: d } } }\n")
-    assert source.contains("@http.body(body)")
+    assert source.contains("with_json(body)")
     assert !source.contains("form_fields")
 }
 
@@ -186,12 +218,12 @@ test "OpenAPI 3.0 ignores the body of a GET, but 3.1 allows it" {
     let old = generate("t", "openapi: 3.0.3\n${rest}", Options { namespace_name: "t" })
     assert messages(old).contains("ignores the body of a GET request")
     let source = old.source ?? ""
-    assert source.contains("fn a()")
-    assert source.contains("fn b(body: BRequest)")
+    assert source.contains("DefaultApi.a(api: DefaultApi) needs")
+    assert source.contains("DefaultApi.b(api: DefaultApi, body: BRequest)")
     let empty = generate("t", "openapi: 3.0.3\n${rest}".replace("properties: { a: { type: string } }", "properties: {}"), Options { namespace_name: "t" })
     assert messages(empty) == ""
     let new = generate("t", "openapi: 3.1.0\n${rest}", Options { namespace_name: "t" })
-    assert (new.source ?? "").contains("fn a(body: ARequest)")
+    assert (new.source ?? "").contains("DefaultApi.a(api: DefaultApi, body: ARequest)")
 }
 
 test "multipart bodies without known fields, and other multipart types, are refused" {
@@ -213,7 +245,7 @@ paths:
   /a:
     post:
       operationId: send
-      parameters: [ { name: client, in: query, schema: { type: string } } ]
+      parameters: [ { name: content_type, in: query, schema: { type: string } } ]
       requestBody:
         content:
           application/x-www-form-urlencoded: { schema: { $${ref} } }
@@ -235,8 +267,7 @@ paths:
               data: { style: deepObject, explode: true }
       responses: { '204': { description: d } }
 """.replace("$${ref}", "type: object, properties: { one: { type: string, format: binary } }"))
-    assert source.contains("fn send_multipart(content_type: str, body: Vec<u8>, client: Option<str>)")
-    assert source.contains("pub fn DefaultApi.Http.Client.send(\n    api_client: DefaultApi.Http.Client,\n    body: SendRequest,\n    client: Option<str>,\n)")
+    assert source.contains("let (api_content_type, content) = body.to_multipart()")
     assert source.contains("/// Accepted formats: image/png, image/jpeg.\n    pub one: FilePart2,")
     assert source.contains("pub many: Option<Vec<FilePart2>> = .None,")
     assert source.contains("pub untyped: Option<FilePart2> = .None,")
@@ -249,9 +280,9 @@ paths:
 test "a form without files stays a form" {
     let schema = "{ schema: { type: object, properties: { a: { type: string } } } }"
     let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { multipart/form-data: ${schema}, application/x-www-form-urlencoded: ${schema} } }, responses: { '204': { description: d } } }\n")
-    assert source.contains("@http.form(body)")
+    assert source.contains("with_text_body(body.to_form())")
     let only = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { content: { multipart/form-data: ${schema} } }, responses: { '204': { description: d } } }\n")
-    assert only.contains("fn a_multipart(")
+    assert only.contains("body.to_multipart()")
     assert !only.contains("FilePart")
 }
 
@@ -263,17 +294,18 @@ paths:
     put: { operationId: b, requestBody: { content: { text/plain: {}, text/x-markdown: {}, multipart/form-data: {} } }, responses: { '204': { description: d } } }
     patch: { operationId: c, requestBody: { content: { 'image/*': {} } }, responses: { '204': { description: d } } }
 """)
-    assert source.contains("    @http.raw_body(body)\n    fn a(body: Vec<u8>)")
-    assert source.contains("    @http.headers(content_type: \"Content-Type\")\n    @http.raw_body(body)\n    fn b(content_type: BContentType, body: Vec<u8>)")
+    assert source.contains("DefaultApi.a(api: DefaultApi, body: Vec<u8>)")
+    assert source.contains("    content_type: BContentType,\n    body: Vec<u8>,\n")
+    assert source.contains("set_header(mut request, \"Content-Type\", content_type)?")
     assert source.contains(".TextXMarkdown => \"text/x-markdown\"")
     assert !source.contains("multipart")
-    assert source.contains("fn c(content_type: str, body: Vec<u8>)")
+    assert source.contains("    content_type: str,\n    body: Vec<u8>,\n")
 }
 
-test "operations avoid keywords and names the derive keeps" {
+test "operations avoid keywords and names every type has" {
     let source = source_of("paths:\n  /a:\n    get: { operationId: clone, responses: { '204': { description: d } } }\n    delete: { operationId: move, responses: { '204': { description: d } } }\n")
-    assert source.contains("fn clone_op()")
-    assert source.contains("fn move_op()")
+    assert source.contains("DefaultApi.clone_op(")
+    assert source.contains("DefaultApi.move_op(")
 }
 
 test "matching allOf parts are not a conflict" {
@@ -295,7 +327,7 @@ test "nesting can't multiply sizes: large types are boxed" {
 
 test "an empty optional form body is ignored" {
     let source = source_of("paths:\n  /a:\n    get: { operationId: a, requestBody: { content: { application/x-www-form-urlencoded: { schema: { type: object, properties: {} } } } }, responses: { '204': { description: d } } }\n")
-    assert source.contains("fn a()")
+    assert source.contains("DefaultApi.a(api: DefaultApi) needs")
 }
 
 test "operations on another server get their own service and constant" {
@@ -317,14 +349,13 @@ paths:
 """.replace("$${op}", op).replace("$${own}", own))
     assert source.contains("pub const UPLOADS_BASE_URL: str = \"https://uploads.x.com\"")
     assert source.contains("pub const V2_BASE_URL: str = \"https://api.x.com/v2\"")
-    assert source.contains("pass `UPLOADS_BASE_URL` as `base`.\n@derive(http.Api)\npub service ReposUploadsApi {")
-    assert source.contains("pub service ReposV2Api {")
+    assert source.contains("pass `UPLOADS_BASE_URL` as `base`.\npub struct ReposUploadsApi {")
+    assert source.contains("pub struct ReposV2Api {")
     assert source.contains("/// Operations on another server are in `ReposUploadsApi`, `ReposV2Api`.")
-    assert source.contains("pub service OtherFilesApi {")
+    assert source.contains("pub struct OtherFilesApi {")
     assert !source.contains("FILES_BASE_URL")
     // `d` names the document's own server, so it stays.
-    let main = source[source.find("pub service ReposApi {") ?? 0..].clone()
-    assert main[..main.find("\n}") ?? 0].contains("fn d()")
+    assert source.contains("pub fn ReposApi.d(")
 }
 
 test "unions of plain values work as parameters, others are refused" {
@@ -352,15 +383,6 @@ paths:
       responses: { '204': { description: d } }
 """)
     assert bad.contains("doesn't fit in a query parameter")
-}
-
-test "a service too large for the derive is split by levels, not by operations" {
-    let body = "paths:\n"
-    for i in 0..170u64 { body.push("  /r${i}:\n    get: { tags: [big], operationId: 'op ${i}', responses: { '204': { description: d } } }\n") }
-    let source = source_of(body)
-    assert source.contains("pub service BigApi {")
-    assert source.contains("pub service BigApi2 {")
-    assert !source.contains("pub service BigApi3 {")
 }
 
 /// Schemas under `components/schemas`, given as YAML indented by four spaces.
@@ -516,4 +538,21 @@ test "a union whose members can't be told apart stays JSON" {
             - { type: object, properties: { y: { type: string } } }
 """), false)
     assert messages(made).contains("nothing tells the members of this union apart")
+}
+
+test "parameters don't hide the names a generated method uses" {
+    let source = source_of("""
+paths:
+  /a/{path}:
+    get:
+      operationId: a
+      parameters:
+        - { name: path, in: path, required: true, schema: { type: string } }
+        - { name: api, in: query, required: true, schema: { type: string } }
+        - { name: http, in: query, required: true, schema: { type: string } }
+        - { name: std, in: query, required: true, schema: { type: string } }
+      responses: { '204': { description: d } }
+""")
+    assert source.contains("    api_api: DefaultApi,\n    path: str,\n    api: str,\n    http_param: str,\n    std_param: str,\n")
+    assert source.contains("push_segment(mut api_path, path)")
 }

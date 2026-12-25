@@ -2,9 +2,8 @@
 namespace bopenapi.gen
 
 priv const METHODS: [str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
-priv const MAX_PATH_PARAMS: u64 = 16
-
 /// A path split around its parameters, for example `/pets/{pet-id}` with `pet-id`.
+@derive(Eq, Show)
 priv struct PathTemplate { priv literals: Vec<str>, priv params: Vec<str> }
 
 priv struct Refused { priv message: str }
@@ -15,18 +14,14 @@ priv fn parse_path(path: str) -> PathTemplate fails { Refused } {
     let params: Vec<str> = []
     let start: u64 = 0
     let open: Option<u64> = .None
-    let in_segment: u64 = 0
     for i in 0..path.len() {
         let b = path.byte(i)
-        if b == '/' { in_segment = 0 }
-        if b == '?' || b == '#' || b == '*' || b <= ' ' {
-            fail Refused { message: "the path contains a character that routes can't express" }
+        if b == '?' || b == '#' || b <= ' ' {
+            fail Refused { message: "the path contains a space, `?` or `#`" }
         }
         if b == '{' {
             literals.push(path[start..i].clone())
             open = .Some(i)
-            in_segment += 1
-            if in_segment > 1 { fail Refused { message: "the path has two parameters in one segment" } }
         } else if b == '}' {
             let .Some(from) = open else { fail Refused { message: "the path has an unmatched `}`" } }
             params.push(path[from + 1..i].clone())
@@ -35,7 +30,6 @@ priv fn parse_path(path: str) -> PathTemplate fails { Refused } {
         }
     }
     if open.is_some() { fail Refused { message: "the path has an unmatched `{`" } }
-    if params.len() > MAX_PATH_PARAMS { fail Refused { message: "the path has more than ${MAX_PATH_PARAMS} parameters" } }
     literals.push(path[start..].clone())
     PathTemplate { literals, params }
 }
@@ -197,7 +191,8 @@ priv fn lower_params(
             continue
         }
         let wanted = snake(wire)
-        if is_keyword(wanted) { wanted = "${wanted}_param" }
+        // Generated methods use the modules `http` and `std`, which a parameter would hide.
+        if is_keyword(wanted) || wanted == "http" || wanted == "std" { wanted = "${wanted}_param" }
         out.push(Param { name: claim_name(mut names, wanted), wire, place, ty: known, required })
     }
     if bracketed.len() > 0 { out.push(bracketed_param(mut lo, op_name, move bracketed, mut names)) }
@@ -274,7 +269,7 @@ priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Op
         }
         if multipart is .Some(media) {
             let ty = multipart_body(doc, mut lo, media, target.at, "${pascal(op_name)}Request") ?? return .None
-            return .Some(RequestBody { ty, format: .Multipart, media: .Some(.Str) })
+            return .Some(RequestBody { ty, format: .Multipart })
         }
         let names: Vec<str> = []
         if child(doc, target.node, "content") is .Some(content) { names = [e.key.clone() for e in entries(doc, content)] }
@@ -314,14 +309,12 @@ priv fn response_type(doc: yaml.Doc, mut lo: Lower, response: Target, name: str)
     .Str
 }
 
-/// Whether the API derive would read this type as something other than JSON.
-priv fn needs_wrapper(ty: Type) -> bool { ty is .Str | .Maybe(_) }
-
-priv struct Outcomes { priv status: u64, priv returns: Type, priv errors: Vec<ErrorCase> }
+priv struct Outcomes { priv returns: Type, priv returns_text: bool, priv errors: Vec<ErrorCase> }
 
 priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, method: str) -> Outcomes {
-    let status: u64 = 0
+    let is_documented = false
     let returns: Type = .Unit
+    let returns_text = false
     let errors: Vec<ErrorCase> = []
     let redirects = false
     let base = pascal(op_name)
@@ -340,28 +333,24 @@ priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, 
             }
             continue
         }
-        let code = std.num.parse_u64(entry.key) ?? 200
-        let is_json = json_content(doc, target.node).is_some()
+        let is_text = json_content(doc, target.node).is_none()
         let ty = response_type(doc, mut lo, target, "${base}Response")
-        if is_json && needs_wrapper(ty) {
-            ty = .Named(declare(mut lo, Hint { name: "${base}Response" }, "The response of `${op_name}`.", .Wrapper(ty)))
-        }
-        if code == 204 || method == "head" { ty = .Unit }
-        if status == 0 {
-            status = code
+        if entry.key == "204" || method == "head" { ty = .Unit }
+        if !is_documented {
+            is_documented = true
             returns = ty
-        } else if returns != ty {
+            returns_text = is_text
+        } else if returns != ty || (ty is .Str && returns_text != is_text) {
             warn(mut lo, at, "successful responses differ, so the operation returns the undecoded response")
             returns = .Raw
         }
     }
-    if status == 0 {
-        status = 200
+    if !is_documented {
         if redirects { returns = .Raw }
         else { warn(mut lo, op.at, "no successful response is documented, so the operation returns nothing") }
     }
     if method == "head" && !(returns is .Raw) { returns = .Unit }
-    Outcomes { status, returns, errors }
+    Outcomes { returns, returns_text, errors }
 }
 
 priv fn operation_doc(doc: yaml.Doc, node: yaml.NodeId) -> str {
@@ -372,14 +361,13 @@ priv fn operation_doc(doc: yaml.Doc, node: yaml.NodeId) -> str {
     "${summary}\n${detail}"
 }
 
-/// `/pets/{pet-id}` with its parameters renamed to the Blood names in `params`.
-priv fn route_path(template: PathTemplate, params: Vec<Param>) -> str {
-    let out = template.literals[0].clone()
-    for i in 0..template.params.len() {
-        for p in params { if p.place is .Path && p.wire == template.params[i] { out.push("{${p.name}}") } }
-        out.push(template.literals[i + 1])
+/// `template` with its parameters renamed to the Blood names in `params`.
+priv fn named_path(template: PathTemplate, params: Vec<Param>) -> PathTemplate {
+    let names: Vec<str> = []
+    for wire in template.params {
+        for p in params { if p.place is .Path && p.wire == wire { names.push(p.name.clone()) } }
     }
-    out
+    PathTemplate { literals: template.literals.clone(), params: names }
 }
 
 /// Path parameters first, then required ones, then optional ones.
@@ -420,9 +408,10 @@ priv fn lower_operation(
         params.push(Param { name, wire: "Content-Type", place: .Header, ty: ty.clone(), required: true })
     }
     .Some(Operation {
-        name: wanted.clone(), method: method.clone(), path: route_path(template, params),
-        status: outcomes.status, doc: operation_doc(doc, op.node), params: ordered(params),
-        body, body_name: claim_name(mut names, "body"), returns: outcomes.returns, errors: outcomes.errors,
+        name: wanted.clone(), method: method.clone(), path: named_path(template, params),
+        doc: operation_doc(doc, op.node), params: ordered(params),
+        body, body_name: claim_name(mut names, "body"), returns: outcomes.returns,
+        returns_text: outcomes.returns_text, errors: outcomes.errors,
     })
 }
 
@@ -463,47 +452,26 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut serv
                 }
                 let name = claim_name(mut lo.names, "${pascal(tag)}${label}Api")
                 services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [], server })
-                let reserved = new_names()
-                for word in TAKEN_OPERATIONS { reserve_name(mut reserved, word) }
-                op_names.push(reserved)
+                op_names.push(new_names())
             }
             let at_service = by_tag.lookup(group) ?? 0
             let wanted = snake(text_at(doc, node, "operationId") ?? "${method} ${entry.key}")
-            if is_keyword(wanted) || TAKEN_OPERATIONS_TEXT.contains(" ${wanted} ") { wanted = "${wanted}_op" }
+            if is_keyword(wanted) || TAKEN_OPERATIONS.any(|word| word == wanted) { wanted = "${wanted}_op" }
             wanted = claim_name(mut op_names[at_service], wanted)
             if lower_operation(doc, mut lo, entry.key, path_item, op, method, wanted) is .Some(done) {
-                if done.body is .Some(RequestBody { format: .Multipart, .. }) {
-                    done.call = wanted.clone()
-                    done.name = claim_name(mut op_names[at_service], "${wanted}_multipart")
-                }
                 services[at_service].operations.push(done)
             }
         }
     }
     drain(doc, mut lo)
     let out: Vec<Service> = []
-    for service in services { split_service(mut lo.names, service, mut out) }
-    out
-}
-
-/// `@derive(http.Api)` nests one expression per step while it describes a service, and the compiler
-/// refuses more than 512 levels. An operation takes three, plus one per parameter and body.
-priv const MAX_SERVICE_LEVELS: u64 = 480
-
-priv fn levels(op: Operation) -> u64 { 3 + op.params.len() + if op.body.is_some() { 1 } else { 0 } }
-
-/// Adds `service` to `out`, as `PetsApi`, `PetsApi2` and so on if it is too large for one derive.
-priv fn split_service(mut names: Names, service: Service, mut out: Vec<Service>) {
-    let part = Service { operations: [], ..service.clone() }
-    let used: u64 = 0
-    for op in service.operations {
-        if used + levels(op) > MAX_SERVICE_LEVELS {
-            out.push(part.clone())
-            part = Service { operations: [], name: claim_name(mut names, service.name), ..service.clone() }
-            used = 0
+    // Requests are named last, so that they never take the name of an operation.
+    for i in 0..services.len() {
+        if services[i].operations.is_empty() { continue }
+        for k in 0..services[i].operations.len() {
+            services[i].operations[k].request_name = claim_name(mut op_names[i], "${services[i].operations[k].name}_request")
         }
-        used += levels(op)
-        part.operations.push(op.clone())
+        out.push(services[i].clone())
     }
-    if part.operations.len() > 0 { out.push(part) }
+    out
 }

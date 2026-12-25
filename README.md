@@ -32,12 +32,12 @@ blood pkg add http
 bopenapi generate --out generated petstore.yaml
 ```
 
-Each OpenAPI tag becomes an `@derive(http.Api)` service with a client and a server router.
-For example, the `pets` tag gives you `PetsApi`.
+Each OpenAPI tag becomes a client with one method per operation. For example, the `pets` tag
+gives you `PetsApi`.
 
 ```blood
 provide { http.Client.Host, http.Call.FromClient } {
-    let api = petstore.PetsApi.Http.Client { base: petstore.BASE_URL }
+    let api = petstore.PetsApi { base: petstore.BASE_URL }
     let pet = api.get_pet("7")?
 }
 ```
@@ -69,12 +69,13 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
 - The generator ignores `readOnly` and `writeOnly`. Generated types don't enforce
   constraints such as `minLength` or `pattern`.
 - Clients always send a request body when the operation defines one, even if it's optional.
-- Clients buffer uploads in memory and limit responses to 8 MiB.
+- Clients buffer uploads in memory. They refuse responses over 8 MiB unless you raise
+  `max_response_bytes`.
 - Stripe's full client doesn't compile yet: Blood 0.0.23 refuses its most deeply nested types
-  ([#2264](https://github.com/anomalyco/blood/issues/2264)) and most of its services.
+  ([#2264](https://github.com/anomalyco/blood/issues/2264)).
 
 By default, generation fails if an operation requires an unsupported feature, such as
-multiple parameters in one path segment or a multipart body without known properties.
+a multipart body without known properties.
 Pass `--skip-unsupported` to either command to omit those operations with a warning.
 Unsupported optional parameters can be omitted with a warning even without this flag.
 

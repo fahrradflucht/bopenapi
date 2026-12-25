@@ -1,4 +1,4 @@
-/// `bopenapi.gen`: reads an OpenAPI 3.0 or 3.1 document and generates Blood types and API services.
+/// `bopenapi.gen`: reads an OpenAPI 3.0 or 3.1 document and generates Blood types and clients.
 /// No capabilities: file I/O lives in the `bopenapi` command.
 Package {
     name: "bopenapi.gen"
