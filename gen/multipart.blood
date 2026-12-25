@@ -158,7 +158,7 @@ priv fn emit_multipart_call(mut out: str, decls: Vec<Decl>, service: str, op: Op
     let .Some(body) = op.body else { return () }
     let client = "client"
     for p in op.params { if p.name == client { client = "api_client" } }
-    let args: Vec<str> = ["${client}: ${service}.Client"]
+    let args: Vec<str> = ["${client}: ${service}.Http.Client"]
     let sent: Vec<str> = []
     for p in op.params {
         if !p.required { continue }
@@ -172,7 +172,7 @@ priv fn emit_multipart_call(mut out: str, decls: Vec<Decl>, service: str, op: Op
     line(mut out, "")
     operation_doc_lines(mut out, "", decls, op)
     let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
-    line(mut out, "pub fn ${service}.Client.${op.call}(")
+    line(mut out, "pub fn ${service}.Http.Client.${op.call}(")
     for arg in args { line(mut out, "    ${arg},") }
     line(mut out, ")${returns} needs { http.Call } fails { http.ClientError } {")
     line(mut out, "    let (multipart_type, multipart_bytes) = ${op.body_name}.to_multipart()")

@@ -1017,8 +1017,8 @@ pub service ClinicsApi {
 }
 
 /// Sends a health record with its scans.
-pub fn ClinicsApi.Client.send_record(
-    client: ClinicsApi.Client,
+pub fn ClinicsApi.Http.Client.send_record(
+    client: ClinicsApi.Http.Client,
     clinic: ClinicId,
     body: SendRecordRequest,
     urgent: Option<bool>,

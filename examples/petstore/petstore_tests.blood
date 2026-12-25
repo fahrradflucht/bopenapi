@@ -6,7 +6,7 @@ priv fn mia() -> Pet { .Cat(Cat { name: "Mia", lives_left: 9 }) }
 test "a union decodes by its discriminator" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_get("/v1/pets/7", 200, r#"{"livesLeft":9,"petType":"cat","name":"Mia","new":1}"#)
-        assert PetsApi.Client { base: BASE_URL }.get_pet("7")? == mia()
+        assert PetsApi.Http.Client { base: BASE_URL }.get_pet("7")? == mia()
     }
 }
 
@@ -44,11 +44,11 @@ test "a missing required field is an error" {
 }
 
 test "query and path parameters use their wire names" {
-    let url = PetsApi.Url {}
+    let url = PetsApi.Http.Url {}
     assert url.list_pets("cat", ["a", "b"], .Some(.InProgress), .Some(NumberParam { value: 1.5 }))
         == "/pets?type=cat&tag=a&tag=b&status=in-progress&max-weight=1.5"
     assert url.get_pet("a b") == "/pets/a%20b"
-    assert DefaultApi.Url {}.post_jobs_id_cancel(4) == "/jobs/4:cancel"
+    assert DefaultApi.Http.Url {}.post_jobs_id_cancel(4) == "/jobs/4:cancel"
 }
 
 test "a patch tells leaving a field alone from clearing it" {
@@ -74,7 +74,7 @@ test "a bare JSON string response is decoded, not passed through" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_get("/v1/pets/7/nickname", 200, "\"Mi\\u0061\"")
         http.ClientStubCtrl.on_get("/v1/pets/8/nickname", 200, "null")
-        let api = PetsApi.Client { base: BASE_URL }
+        let api = PetsApi.Http.Client { base: BASE_URL }
         assert api.get_nickname("7")?.value == .Some("Mia")
         assert api.get_nickname("8")?.value == .None
     }
@@ -85,7 +85,7 @@ test "error bodies and undecoded responses are reachable" {
         http.ClientStubCtrl.on_get("/v1/pets/9", 404, r#"{"code":4,"message":"gone"}"#)
         http.ClientStubCtrl.on_post("/v1/jobs/4:cancel", 202, "")
         http.ClientStubCtrl.on_delete("/v1/pets/9", 204, "")
-        let got = try { let _ = PetsApi.Client { base: BASE_URL }.get_pet("9")?; "" } catch {
+        let got = try { let _ = PetsApi.Http.Client { base: BASE_URL }.get_pet("9")?; "" } catch {
             http.ClientError.Response { status, body, .. } => {
                 let error = std.json.decode_bytes<Error>(body) ?? Error { code: 0, message: "unreadable" }
                 "${status} ${error.message}"
@@ -93,8 +93,8 @@ test "error bodies and undecoded responses are reachable" {
             http.ClientError.Request { kind, .. } => "${kind}"
         }
         assert got == "404 gone"
-        assert DefaultApi.Client { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
-        PetsApi.Client { base: BASE_URL }.delete_pet("9")?
+        assert DefaultApi.Http.Client { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
+        PetsApi.Http.Client { base: BASE_URL }.delete_pet("9")?
     }
 }
 
@@ -117,7 +117,7 @@ test "a form writes brackets, repeated keys or JSON, as each property asks" {
 }
 
 test "bracketed query parameters join the others" {
-    let url = AdoptionsApi.Url {}
+    let url = AdoptionsApi.Http.Url {}
     let since = ListAdoptionsQuery {
         created: .Some(.Object(ListAdoptionsCreatedObject { gte: .Some(5) })), expand: .Some(["pet"]),
     }
@@ -129,12 +129,12 @@ test "bracketed query parameters join the others" {
 test "the client posts a form" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_post("/v1/adoptions", 204, "")
-        AdoptionsApi.Client { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
+        AdoptionsApi.Http.Client { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
     }
 }
 
 test "a path parameter can be a number or a text, and operations share its type" {
-    let url = ClinicsApi.Url {}
+    let url = ClinicsApi.Http.Url {}
     let named: ClinicId = .Text("st. paul")
     assert url.get_clinic(named, ["cat", "dog"]) == "/clinics/st.%20paul?kind=cat&kind=dog"
     assert url.close_clinic(named) == "/clinics/st.%20paul"
@@ -153,8 +153,8 @@ priv layer Photos: PhotosUploadsApi {
 
 test "a binary body goes out with its content type" {
     assert UPLOADS_BASE_URL == "https://uploads.petstore.example"
-    provide { Photos, PhotosUploadsApi.App } { provide { http.Call.Loopback } {
-        let api = PhotosUploadsApi.Client { base: "http://local" }
+    provide { Photos, PhotosUploadsApi.Http.App } { provide { http.Call.Loopback } {
+        let api = PhotosUploadsApi.Http.Client { base: "http://local" }
         let stored = api.upload_photo("mia", .ImageJpeg, [255u8, 0u8, 216u8])?
         assert std.text.from_utf8(stored)? == "mia image/jpeg 3"
     } }
@@ -170,8 +170,8 @@ priv layer Clinics: ClinicsApi {
 }
 
 test "a multipart body carries fields and files" {
-    provide { Clinics, ClinicsApi.App } { provide { http.Call.Loopback } {
-        let api = ClinicsApi.Client { base: "http://local" }
+    provide { Clinics, ClinicsApi.Http.App } { provide { http.Call.Loopback } {
+        let api = ClinicsApi.Http.Client { base: "http://local" }
         let record = SendRecordRequest {
             pet: "Mia", kind: .Some(.XRay),
             record: FilePart { name: "a\"b\r\nX: 1.txt", data: [104u8, 105u8], content_type: "text/plain" },

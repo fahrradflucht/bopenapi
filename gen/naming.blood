@@ -18,8 +18,8 @@ priv const TAKEN_TYPES: [str; 14] = [
 ]
 
 /// Method names `@derive(http.Api)` keeps for itself.
-priv const TAKEN_OPERATIONS: [str; 6] = ["handle", "contract", "of", "copy", "clone", "to_owned"]
-priv const TAKEN_OPERATIONS_TEXT: str = " handle contract of copy clone to_owned "
+priv const TAKEN_OPERATIONS: [str; 4] = ["of", "copy", "clone", "to_owned"]
+priv const TAKEN_OPERATIONS_TEXT: str = " of copy clone to_owned "
 
 priv fn is_keyword(name: str) -> bool {
     for word in KEYWORDS { if word == name { return true } }

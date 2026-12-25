@@ -236,7 +236,7 @@ paths:
       responses: { '204': { description: d } }
 """.replace("$${ref}", "type: object, properties: { one: { type: string, format: binary } }"))
     assert source.contains("fn send_multipart(content_type: str, body: Vec<u8>, client: Option<str>)")
-    assert source.contains("pub fn DefaultApi.Client.send(\n    api_client: DefaultApi.Client,\n    body: SendRequest,\n    client: Option<str>,\n)")
+    assert source.contains("pub fn DefaultApi.Http.Client.send(\n    api_client: DefaultApi.Http.Client,\n    body: SendRequest,\n    client: Option<str>,\n)")
     assert source.contains("/// Accepted formats: image/png, image/jpeg.\n    pub one: FilePart2,")
     assert source.contains("pub many: Option<Vec<FilePart2>> = .None,")
     assert source.contains("pub untyped: Option<FilePart2> = .None,")
@@ -271,8 +271,8 @@ paths:
 }
 
 test "operations avoid keywords and names the derive keeps" {
-    let source = source_of("paths:\n  /a:\n    get: { operationId: handle, responses: { '204': { description: d } } }\n    delete: { operationId: move, responses: { '204': { description: d } } }\n")
-    assert source.contains("fn handle_op()")
+    let source = source_of("paths:\n  /a:\n    get: { operationId: clone, responses: { '204': { description: d } } }\n    delete: { operationId: move, responses: { '204': { description: d } } }\n")
+    assert source.contains("fn clone_op()")
     assert source.contains("fn move_op()")
 }
 

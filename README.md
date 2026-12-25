@@ -15,7 +15,7 @@ curl -fsSL https://github.com/fahrradflucht/bopenapi/releases/latest/download/bo
 The binaries need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12) and, on
 x86-64, a CPU with AVX2.
 
-Or build it from the repository root with Blood 0.0.22 and Clang 16 or newer.
+Or build it from the repository root with Blood 0.0.23 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -37,7 +37,7 @@ For example, the `pets` tag gives you `PetsApi`.
 
 ```blood
 provide { http.Client.Host, http.Call.FromClient } {
-    let api = petstore.PetsApi.Client { base: petstore.BASE_URL }
+    let api = petstore.PetsApi.Http.Client { base: petstore.BASE_URL }
     let pet = api.get_pet("7")?
 }
 ```

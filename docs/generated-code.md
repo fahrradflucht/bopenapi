@@ -4,8 +4,8 @@
 
 bopenapi groups operations by tag. Operations with their own server get a separate service
 and base URL. For example, the [Petstore client](../examples/petstore/generated/petstore.api.blood)
-uses `PetsApi.Client { base: BASE_URL }` for pets and
-`PhotosUploadsApi.Client { base: UPLOADS_BASE_URL }` for uploads.
+uses `PetsApi.Http.Client { base: BASE_URL }` for pets and
+`PhotosUploadsApi.Http.Client { base: UPLOADS_BASE_URL }` for uploads.
 
 Large tags can span several services (`PetsApi`, `PetsApi2`, …). Adding operations can
 change which service a method belongs to.
@@ -76,7 +76,7 @@ fn download(url: str) needs { http.Client } fails { http.ClientError } {
     }
 }
 
-download("${BASE_URL}${QuotesApi.Url {}.get_quote_pdf(id)}")?
+download("${BASE_URL}${QuotesApi.Http.Url {}.get_quote_pdf(id)}")?
 ```
 
 The default request timeout is 60 seconds. To change that, provide this layer
