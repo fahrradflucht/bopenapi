@@ -2,7 +2,7 @@
 /// No capabilities: file I/O lives in the `bopenapi` command.
 Package {
     name: "bopenapi.gen"
-    version: "0.1.2"
+    version: "0.1.3"
     caps: []
     deps: [Dep { name: "yaml", source: .Blood, caps: [] }]
 }
