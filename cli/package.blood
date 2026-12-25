@@ -1,7 +1,7 @@
 /// `bopenapi`: generates a typed Blood client from an OpenAPI document, and checks it for staleness.
 Package {
     name: "bopenapi"
-    version: "0.1.4"
+    version: "0.1.5"
     entry: "bopenapi.main"
     deps: [Dep { name: "bopenapi.gen", source: .Path { path: "../gen" }, caps: [] }]
 }
