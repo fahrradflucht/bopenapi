@@ -91,7 +91,7 @@ priv fn param_type(doc: yaml.Doc, mut lo: Lower, ty: Type, place: ParamPlace) ->
             .Some(ty.clone())
         }
         .List(item) => {
-            if !(place is .Query) || item.view() is .List(_) { return .None }
+            if place is .Cookie || item.view() is .List(_) { return .None }
             match param_type(doc, mut lo, item.view(), place) {
                 .Some(inner) => .Some(.List(Box.new(inner)))
                 .None => .None
@@ -160,6 +160,7 @@ priv fn lower_params(
         }
         let required = place is .Path || is_true(doc, node, "required")
         let ty: Option<Type> = .None
+        let joined = false
         let why = "it has no `schema`"
         if child(doc, node, "schema") is .Some(schema) {
             let hint = Hint { name: "${pascal(op_name)}${pascal(wire)}" }
@@ -180,20 +181,21 @@ priv fn lower_params(
             if !style.is_empty() && style != "form" && style != "simple" {
                 ty = .None
                 why = "its style `${style}` is not supported"
-            } else if is_list && text_is(doc, node, "explode", "false") {
-                ty = .None
-                why = "comma-separated lists are not supported"
             }
+            joined = is_list && (!(place is .Query) || text_is(doc, node, "explode", "false"))
         }
         let .Some(known) = ty else {
             if required { refuse(mut lo, target.at, "the parameter `${wire}` is required, but ${why}") }
             else { warn(mut lo, target.at, "the optional parameter `${wire}` is left out, because ${why}") }
             continue
         }
+        if place is .Query && is_true(doc, node, "allowReserved") {
+            warn(mut lo, target.at, "`allowReserved` is ignored, so reserved characters in `${wire}` are percent-encoded")
+        }
         let wanted = snake(wire)
         // Generated methods use the modules `http` and `std`, which a parameter would hide.
         if is_keyword(wanted) || wanted == "http" || wanted == "std" { wanted = "${wanted}_param" }
-        out.push(Param { name: claim_name(mut names, wanted), wire, place, ty: known, required })
+        out.push(Param { name: claim_name(mut names, wanted), wire, place, ty: known, required, joined })
     }
     if bracketed.len() > 0 { out.push(bracketed_param(mut lo, op_name, move bracketed, mut names)) }
     for wire in template.params {
@@ -281,8 +283,8 @@ priv fn lower_body(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str) -> Op
         return .Some(RequestBody { ty: .Bytes, format: .Raw, media: raw_media(mut lo, raw_names, op_name) })
     }
     let bare = bare_media(media.key)
-    if bare.ends_with("+json") { warn(mut lo, target.at, "the body is sent as `application/json`, not `${bare}`") }
-    .Some(RequestBody { ty: content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request") })
+    let json_media = if bare.ends_with("+json") && !bare.contains("*") { media.key.clone() } else { "" }
+    .Some(RequestBody { ty: content_type(doc, mut lo, media, target.at, "${pascal(op_name)}Request"), json_media })
 }
 
 /// The type of the `Content-Type` argument for a body in one of the formats `names`: an enum, or a
@@ -309,33 +311,55 @@ priv fn response_type(doc: yaml.Doc, mut lo: Lower, response: Target, name: str)
     .Str
 }
 
-priv struct Outcomes { priv returns: Type, priv returns_text: bool, priv errors: Vec<ErrorCase> }
+/// The formats of a response that [[response_type]] has a type for.
+priv fn accepted_media(doc: yaml.Doc, response: yaml.NodeId) -> Vec<str> {
+    if json_content(doc, response) is .Some(media) {
+        return [if media.key.contains("*") { "application/json" } else { media.key.clone() }]
+    }
+    let .Some(content) = child(doc, response, "content") else { return [] }
+    [e.key.clone() for e in entries(doc, content)]
+}
+
+priv struct Outcomes {
+    priv returns: Type,
+    priv returns_text: bool,
+    priv accept: str,
+    priv errors: Vec<ErrorCase>,
+}
 
 priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, method: str) -> Outcomes {
     let is_documented = false
     let returns: Type = .Unit
     let returns_text = false
     let errors: Vec<ErrorCase> = []
+    let accepted: Vec<str> = []
     let redirects = false
     let base = pascal(op_name)
     let listed: Vec<Entry> = []
     if child(doc, op.node, "responses") is .Some(found) { listed = entries(doc, found) }
+    // `default` stands for every status that isn't listed. That includes success if none is.
+    let default_succeeds = !listed.any(|e| e.key.starts_with("2") || e.key.starts_with("3"))
     for entry in listed {
         let at = under("${op.at}/responses", entry.key)
         let target = try { deref(doc, entry.node, at)? } catch {
             BadRef { message } => { refuse(mut lo, at, message); continue }
         }
         if entry.key.starts_with("3") { redirects = true }
-        if !entry.key.starts_with("2") {
+        if !entry.key.starts_with("2") && !(entry.key == "default" && default_succeeds) {
             if json_content(doc, target.node) is .Some(media) {
-                let ty = content_type(doc, mut lo, media, target.at, "${base}Error${pascal(entry.key)[1..]}")
+                let suffix = if entry.key == "default" { "Default" } else { pascal(entry.key)[1..].clone() }
+                let ty = content_type(doc, mut lo, media, target.at, "${base}Error${suffix}")
                 errors.push(ErrorCase { status: entry.key.clone(), ty })
             }
             continue
         }
         let is_text = json_content(doc, target.node).is_none()
         let ty = response_type(doc, mut lo, target, "${base}Response")
+        if entry.key == "default" && !is_text { errors.push(ErrorCase { status: "default", ty: ty.clone() }) }
         if entry.key == "204" || method == "head" { ty = .Unit }
+        if !(ty is .Unit) {
+            for media in accepted_media(doc, target.node) { if !accepted.contains(media) { accepted.push(media.clone()) } }
+        }
         if !is_documented {
             is_documented = true
             returns = ty
@@ -350,15 +374,17 @@ priv fn lower_responses(doc: yaml.Doc, mut lo: Lower, op: Target, op_name: str, 
         else { warn(mut lo, op.at, "no successful response is documented, so the operation returns nothing") }
     }
     if method == "head" && !(returns is .Raw) { returns = .Unit }
-    Outcomes { returns, returns_text, errors }
+    Outcomes { returns, returns_text, accept: std.text.join(accepted, ", "), errors }
 }
 
 priv fn operation_doc(doc: yaml.Doc, node: yaml.NodeId) -> str {
     let summary = first_paragraph(text_at(doc, node, "summary") ?? "")
     let detail = first_paragraph(text_at(doc, node, "description") ?? "")
-    if summary.is_empty() || detail.starts_with(summary) { return detail }
-    if detail.is_empty() { return summary }
-    "${summary}\n${detail}"
+    let parts: Vec<str> = []
+    if !summary.is_empty() && !detail.starts_with(summary) { parts.push(summary) }
+    if !detail.is_empty() { parts.push(detail) }
+    if is_true(doc, node, "deprecated") { parts.push("Deprecated.") }
+    std.text.join(parts, "\n")
 }
 
 /// `template` with its parameters renamed to the Blood names in `params`.
@@ -411,7 +437,7 @@ priv fn lower_operation(
         name: wanted.clone(), method: method.clone(), path: named_path(template, params),
         doc: operation_doc(doc, op.node), params: ordered(params),
         body, body_name: claim_name(mut names, "body"), returns: outcomes.returns,
-        returns_text: outcomes.returns_text, errors: outcomes.errors,
+        returns_text: outcomes.returns_text, accept: outcomes.accept, errors: outcomes.errors,
     })
 }
 
@@ -439,6 +465,7 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut serv
             let op = Target { node, at: "${path_item.at}/${method}" }
             let tags = list_at(doc, node, "tags")
             let tag = if tags.is_empty() { "default" } else { doc.as_str(tags[0]) ?? "default" }
+            if tags.len() > 1 { warn(mut lo, "${op.at}/tags", "the operation is only in the client of its first tag, `${tag}`") }
             let own = own_server(doc, root, path_item.node, node)
             let group = "${tag}\n${own}"
             if !by_tag.contains(group) {

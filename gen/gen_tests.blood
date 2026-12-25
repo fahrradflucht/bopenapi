@@ -556,3 +556,37 @@ paths:
     assert source.contains("    api_api: DefaultApi,\n    path: str,\n    api: str,\n    http_param: str,\n    std_param: str,\n")
     assert source.contains("push_segment(mut api_path, path)")
 }
+
+test "what clients leave to the caller is reported" {
+    let made = run_on("""
+paths:
+  /a:
+    get:
+      tags: [one, two]
+      operationId: a
+      parameters: [ { name: q, in: query, allowReserved: true, schema: { type: string } } ]
+      responses: { '204': { description: d } }
+components: { securitySchemes: { key: { type: apiKey, in: header, name: X-Key } } }
+""", false)
+    assert made.source.is_some()
+    let said = messages(made)
+    assert said.contains("/get/tags: the operation is only in the client of its first tag, `one`")
+    assert said.contains("`allowReserved` is ignored")
+    assert said.contains("#/components/securitySchemes: clients don't add credentials")
+}
+
+test "a default response is only a success if no other one is documented" {
+    let json = "content: { application/json: { schema: { type: object, properties: { a: { type: string } } } } }"
+    let only = source_of(get_op("/a", "operationId: a, responses: { '404': { description: d }, default: { description: d, ${json} } }"))
+    assert only.contains("DefaultApi.a(api: DefaultApi) -> AResponse needs")
+    let failure = source_of(get_op("/a", "operationId: a, responses: { '204': { description: d }, default: { description: d, ${json} } }"))
+    assert failure.contains("DefaultApi.a(api: DefaultApi) needs")
+    assert failure.contains("Error bodies: default `AErrorDefault`.")
+}
+
+test "a wildcard is never sent as a format" {
+    let any = "content: { 'application/*+json': { schema: { type: object, properties: { a: { type: string } } } } }"
+    let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { ${any} }, responses: { '200': { description: d, ${any} } } }\n")
+    assert source.contains("\"/a\", \"\", api.max_response_bytes, \"application/json\")?")
+    assert !source.contains("application/*+json")
+}

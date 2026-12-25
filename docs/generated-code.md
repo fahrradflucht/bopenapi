@@ -31,10 +31,20 @@ let response = http.Call.execute(request)?
 | A union inside `allOf`, or next to `properties` | An enum whose members all have the shared properties |
 | `allOf` parts that contradict each other | `std.json.Value`, with a warning |
 | Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
+| A `default` response, if no `2XX` or `3XX` one is documented | The operation's result, for any successful status |
 | Successful responses that differ | `http.ClientResponse`, undecoded and with any status, with a warning |
 
 When decoding a response, both a missing optional nullable field and an explicit `null`
 produce `.None`.
+
+## Formats and lists
+
+Every request with a documented response body has an `Accept` header that names the formats the
+client can decode. If an operation offers JSON and something else, the client asks for JSON. JSON bodies
+are sent with the documented type, such as `application/merge-patch+json`.
+
+A list in a query is sent as `tag=a&tag=b`, or as `tag=a,b` with `explode: false`. Lists in paths and
+headers are always sent as `a,b`. An empty list in a query or header is left out.
 
 ## Forms and bracketed parameters
 

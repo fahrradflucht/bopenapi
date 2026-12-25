@@ -79,6 +79,34 @@ test "a JSON body is sent as such" {
     assert request.body is .Json(text) && text == std.json.encode(mia())
 }
 
+test "a list that is not exploded is one value" {
+    let api = PetsApi { base: "http://x" }
+    let request = api.get_pets_request(["a,b", ".."], [.InProgress, .Plus1], ["x", "y"])?
+    assert request.url == "http://x/pets/several/a%2Cb,%2E%2E?status=in-progress,%2B1"
+    assert request.headers.get("X-Include") == .Some("x,y")
+    let bare = api.get_pets_request(["a"], [], [])?
+    assert bare.url == "http://x/pets/several/a"
+    assert !bare.headers.contains("X-Include")
+}
+
+test "a request names the formats it sends and accepts" {
+    let api = PetsApi { base: "http://x" }
+    let patch = api.update_pet_request("7", PetPatch {})?
+    assert patch.headers.get("Content-Type") == .Some("application/merge-patch+json")
+    assert patch.headers.get("Accept") == .Some("application/json")
+    assert api.get_pets_request(["a"], [], [])?.headers.get("Accept") == .Some("application/vnd.petstore+json")
+    assert !api.delete_pet_request("7")?.headers.contains("Accept")
+    let photo = PhotosUploadsApi { base: "http://x" }.upload_photo_request("mia", .ImagePng, [])?
+    assert photo.headers.get("Accept") == .Some("image/png, image/jpeg")
+}
+
+test "a default response is the result if no other success is documented" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_get("/pets/several/7", 200, "[${std.json.encode(mia())}]")
+        assert PetsApi { base: "http://x" }.get_pets(["7"], [], [])? == [mia()]
+    }
+}
+
 test "the response limit can be raised" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         let photo = "x".repeat(9 * 1024 * 1024)

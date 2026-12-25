@@ -43,7 +43,7 @@ provide { http.Client.Host, http.Call.FromClient } {
 ```
 
 For bearer authentication, add `http.Client.Bearer(token)` to the `provide` block.
-bopenapi leaves authentication to the caller.
+bopenapi leaves authentication to the caller, whatever the document's `security` says.
 
 See the [generated client](examples/petstore/generated/petstore.api.blood) and
 [tests](examples/petstore/petstore_tests.blood) for calls against a stubbed HTTP client.
@@ -68,6 +68,9 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
 - Bundle external references into one document before generating.
 - The generator ignores `readOnly` and `writeOnly`. Generated types don't enforce
   constraints such as `minLength` or `pattern`.
+- An operation with several tags is only in the client of its first tag.
+- Parameters can't use the styles `matrix`, `label`, `spaceDelimited` or `pipeDelimited`, and
+  `allowReserved` is ignored. Objects work as query parameters with `style: deepObject`.
 - Clients always send a request body when the operation defines one, even if it's optional.
 - Clients buffer uploads in memory. They refuse responses over 8 MiB unless you raise
   `max_response_bytes`.

@@ -97,6 +97,8 @@ priv struct Param {
     priv place: ParamPlace,
     priv ty: Type,
     priv required: bool,
+    /// Whether a list is sent as one value, `a,b`, instead of once per item.
+    priv joined: bool = false,
 }
 
 /// A documented failure, for example status `404` with a body of type `Error`.
@@ -113,6 +115,8 @@ priv struct RequestBody {
     priv format: BodyFormat = .Json,
     /// The type of the `Content-Type` argument, for raw bodies that need one.
     priv media: Option<Type> = .None,
+    /// The `Content-Type` of a JSON body, if it isn't `application/json`.
+    priv json_media: str = "",
 }
 
 @derive(Eq, Show)
@@ -130,6 +134,8 @@ priv struct Operation {
     priv returns: Type,
     /// Whether a `str` it returns is the body itself, not JSON.
     priv returns_text: bool = false,
+    /// The `Accept` header: the formats it can decode. Empty if no response has a body.
+    priv accept: str = "",
     priv errors: Vec<ErrorCase>,
 }
 

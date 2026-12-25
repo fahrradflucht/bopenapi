@@ -150,6 +150,22 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Pet' }
+  /pets/several/{ids}:
+    get:
+      tags: [pets]
+      operationId: getPets
+      deprecated: true
+      parameters:
+        - { name: ids, in: path, required: true, schema: { type: array, items: { type: string } } }
+        - { name: status, in: query, explode: false, schema: { type: array, items: { $ref: '#/components/schemas/Status' } } }
+        - { name: X-Include, in: header, schema: { type: array, items: { type: string } } }
+      responses:
+        default:
+          description: The pets
+          content:
+            text/csv: { schema: { type: string } }
+            application/vnd.petstore+json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Pet' } }
   /pets/{pet-id}:
     parameters:
       - { name: pet-id, in: path, required: true, schema: { type: string } }
@@ -168,7 +184,7 @@ paths:
       operationId: updatePet
       requestBody:
         content:
-          application/json:
+          application/merge-patch+json:
             schema: { $ref: '#/components/schemas/PetPatch' }
       responses:
         '200':

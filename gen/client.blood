@@ -33,12 +33,12 @@ priv fn signature(mut out: str, head: str, args: Vec<str>, tail: str) {
 }
 
 /// Writes `call` once for a required parameter, if it is there for an optional one, and per item of a
-/// list. `call` gets the value in place of `@`.
+/// list that isn't joined. `call` gets the value in place of `@`.
 priv fn emit_each(mut out: str, op: Operation, p: Param, call: str) {
-    if p.ty is .List(_) {
+    if p.ty is .List(_) && !p.joined {
         let item = free_name(op, "item")
         line(mut out, "    for ${item} in ${p.name} { ${call.replace("@", item)} }")
-    } else if p.required {
+    } else if p.required || p.joined {
         line(mut out, "    ${call.replace("@", p.name)}")
     } else {
         let value = free_name(op, "value")
@@ -60,7 +60,9 @@ priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) 
         path = free_name(op, "path")
         line(mut out, "    let ${path} = ${first}")
         for i in 0..op.path.params.len() {
-            line(mut out, "    push_segment(mut ${path}, ${op.path.params[i]})")
+            let name = op.path.params[i]
+            let push = if op.params.any(|p| p.joined && p.name == name) { "push_segment_list" } else { "push_segment" }
+            line(mut out, "    ${push}(mut ${path}, ${name})")
             let literal = op.path.literals[i + 1]
             if !literal.is_empty() { line(mut out, "    ${path}.push(${quoted(literal)})") }
         }
@@ -72,11 +74,12 @@ priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) 
         for p in op.params { if p.place is .Bracketed { start = "${p.name}.to_form()" } }
         line(mut out, "    let ${query} = ${start}")
         for p in op.params {
-            if p.place is .Query { emit_each(mut out, op, p, "push_query(mut ${query}, ${quoted(p.wire)}, @)") }
+            let push = if p.joined { "push_query_list" } else { "push_query" }
+            if p.place is .Query { emit_each(mut out, op, p, "${push}(mut ${query}, ${quoted(p.wire)}, @)") }
         }
     }
     let variant = pascal(op.method)
-    let start = "new_request(.${variant}, ${api}.base, ${path}, ${query}, ${api}.max_response_bytes)?"
+    let start = "new_request(.${variant}, ${api}.base, ${path}, ${query}, ${api}.max_response_bytes, ${quoted(op.accept)})?"
     if op.body.is_none() && !op.params.any(|p| p.place is .Header | .Cookie) {
         line(mut out, "    ${start}")
         line(mut out, "}")
@@ -84,12 +87,18 @@ priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) 
     }
     line(mut out, "    let ${request} = ${start}")
     for p in op.params {
-        if p.place is .Header { emit_each(mut out, op, p, "set_header(mut ${request}, ${quoted(p.wire)}, @)?") }
+        let set = if p.joined { "set_header_list" } else { "set_header" }
+        if p.place is .Header { emit_each(mut out, op, p, "${set}(mut ${request}, ${quoted(p.wire)}, @)?") }
         if p.place is .Cookie { emit_each(mut out, op, p, "add_cookie(mut ${request}, ${quoted(p.wire)}, @)?") }
     }
     if op.body is .Some(body) {
         match body.format {
-            .Json => line(mut out, "    ${request}.with_json(${op.body_name})")
+            .Json => {
+                if !body.json_media.is_empty() {
+                    line(mut out, "    set_header(mut ${request}, \"Content-Type\", ${quoted(body.json_media)})?")
+                }
+                line(mut out, "    ${request}.with_json(${op.body_name})")
+            }
             .Raw => line(mut out, "    ${request}.with_bytes_body(${op.body_name}.clone())")
             .Form => {
                 line(mut out, "    set_header(mut ${request}, \"Content-Type\", \"application/x-www-form-urlencoded\")?")
@@ -157,27 +166,30 @@ priv fn emit_client(mut out: str, model: Model, service: Service) {
 /// The functions that the clients in `services` call.
 priv fn emit_client_support(mut out: str, services: Vec<Service>) {
     let has_segment = false
+    let has_segment_list = false
     let has_query = false
-    let has_header = false
+    let has_query_list = false
+    let has_header_list = false
     let has_cookie = false
     for service in services {
         for op in service.operations {
             for p in op.params {
                 match p.place {
-                    .Path => has_segment = true
-                    .Query => has_query = true
-                    .Header => has_header = true
+                    .Path => { has_segment = true; if p.joined { has_segment_list = true } }
+                    .Query => if p.joined { has_query_list = true } else { has_query = true }
+                    .Header => if p.joined { has_header_list = true }
                     .Cookie => has_cookie = true
                     .Bracketed => ()
                 }
             }
-            if op.body is .Some(body) && body.format is .Form | .Multipart { has_header = true }
         }
     }
-    if services.any(|s| s.operations.len() > 0) { out.push(REQUEST_SUPPORT) }
+    if services.any(|s| s.operations.len() > 0) { out.push(REQUEST_SUPPORT); out.push(HEADER_SUPPORT) }
     if has_segment { out.push(SEGMENT_SUPPORT) }
+    if has_segment_list { out.push(SEGMENT_LIST_SUPPORT) }
     if has_query { out.push(QUERY_SUPPORT) }
-    if has_header || has_cookie { out.push(HEADER_SUPPORT) }
+    if has_query_list { out.push(QUERY_LIST_SUPPORT) }
+    if has_header_list { out.push(HEADER_LIST_SUPPORT) }
     if has_cookie { out.push(COOKIE_SUPPORT) }
 }
 
@@ -189,6 +201,7 @@ priv fn new_request(
     path: str,
     query: str,
     max_response_bytes: u64,
+    accept: str,
 ) -> http.ClientRequest fails { http.ClientError } {
     if base.contains("?") || base.contains("#") {
         fail http.ClientError.Request {
@@ -199,7 +212,9 @@ priv fn new_request(
     while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
     let url = "$${base[..end]}$${path}"
     if !query.is_empty() { url.push("?$${query}") }
-    http.ClientRequest.new(method, url).with_max_response_bytes(max_response_bytes)
+    let request = http.ClientRequest.new(method, url).with_max_response_bytes(max_response_bytes)
+    if !accept.is_empty() { set_header(mut request, "Accept", accept)? }
+    request
 }
 """
 
@@ -214,6 +229,17 @@ priv fn push_segment<T: http.ParamValue>(mut path: str, value: T) {
 }
 """
 
+priv const SEGMENT_LIST_SUPPORT: str = """
+
+/// Appends a path parameter that is a list, such as `a,b`.
+priv fn push_segment_list<T: http.ParamValue>(mut path: str, values: Vec<T>) {
+    for i in 0..values.len() {
+        if i > 0 { path.push(",") }
+        push_segment(mut path, values[i])
+    }
+}
+"""
+
 priv const QUERY_SUPPORT: str = """
 
 priv fn push_query<T: http.ParamValue>(mut query: str, name: str, value: T) {
@@ -223,6 +249,38 @@ priv fn push_query<T: http.ParamValue>(mut query: str, name: str, value: T) {
     std.url.encode_component(mut query, name)
     query.push("=")
     std.url.encode_component(mut query, text)
+}
+"""
+
+priv const QUERY_LIST_SUPPORT: str = """
+
+/// Appends a list as one parameter, such as `name=a,b`. An empty list is left out.
+priv fn push_query_list<T: http.ParamValue>(mut query: str, name: str, values: Vec<T>) {
+    if values.is_empty() { return }
+    if !query.is_empty() { query.push("&") }
+    std.url.encode_component(mut query, name)
+    for i in 0..values.len() {
+        let text = ""
+        http.ParamValue.write_param(values[i], mut text)
+        query.push(if i == 0 { "=" } else { "," })
+        std.url.encode_component(mut query, text)
+    }
+}
+"""
+
+priv const HEADER_LIST_SUPPORT: str = """
+
+/// Sets a header to a list, such as `a,b`. An empty list is left out.
+priv fn set_header_list<T: http.ParamValue>(
+    mut request: http.ClientRequest, name: str, values: Vec<T>,
+) fails { http.ClientError } {
+    if values.is_empty() { return }
+    let text = ""
+    for i in 0..values.len() {
+        if i > 0 { text.push(",") }
+        http.ParamValue.write_param(values[i], mut text)
+    }
+    set_header(mut request, name, text)?
 }
 """
 

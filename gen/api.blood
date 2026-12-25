@@ -50,6 +50,9 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     lower_components(doc, mut lo, root)
     let servers: Vec<Server> = []
     let services = lower_services(doc, mut lo, root, mut servers)
+    if child(doc, root, "components") is .Some(components) && has(doc, components, "securitySchemes") {
+        warn(mut lo, "#/components/securitySchemes", "clients don't add credentials; provide a layer such as `http.Client.Bearer`")
+    }
     let title = ""
     if child(doc, root, "info") is .Some(info) { title = first_paragraph(text_at(doc, info, "title") ?? "") }
 
