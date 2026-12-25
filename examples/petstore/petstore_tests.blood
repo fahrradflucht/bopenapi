@@ -140,6 +140,26 @@ test "a type can contain itself" {
     assert std.json.encode(category) == text
 }
 
+test "an object that leads back to itself decodes when asked for" {
+    let text = r#"{"id":"v1","owner":{"id":"o1","last_visit":{"id":"v0","owner":"o1"}},"room":{"floor":2}}"#
+    let visit = std.json.decode<Visit>(text)?
+    let .Owner(lazy) = visit.owner else { assert false; return }
+    let owner = lazy.get()?
+    assert owner.id == "o1"
+    assert owner.last_visit is .Some(.Visit(last)) && last.get()?.owner == .Text("o1")
+    assert visit.room == .Some(.Room(Room { floor: 2 }))
+    assert std.json.encode(visit) == text
+}
+
+test "a lazy object can be made, and reports a missing field when decoded" {
+    let visit = Visit { id: "v1", owner: .Owner(Lazy.of(Owner { id: "o1" })) }
+    assert std.json.encode(visit) == r#"{"id":"v1","owner":{"id":"o1"}}"#
+    let vague = std.json.decode<Visit>(r#"{"id":"v1","owner":{"name":"Ann"}}"#)?
+    let .Owner(lazy) = vague.owner else { assert false; return }
+    let missing = try { let _ = lazy.get()?; "" } catch { std.json.Bad { field, .. } => field ?? "" }
+    assert missing == "id"
+}
+
 test "a union without a discriminator decodes by JSON kind or by a constant" {
     assert std.json.decode<TextOrCount>("\"x\"")? == .Text("x")
     assert std.json.decode<TextOrCount>("3")? == .Number(3)

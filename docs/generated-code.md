@@ -75,12 +75,35 @@ API keys in other headers. A key in the query is part of the URL, which `http.Cl
 | `allOf` | One struct with all properties. One defined several times gets the type that fits every definition |
 | A union inside `allOf`, or next to `properties` | An enum whose members all have the shared properties |
 | `allOf` parts that contradict each other | `std.json.Value`, with a warning |
-| Recursive or very large nested types | A `Boxed*` wrapper around `Box<T>` |
+| A text or number, or an object that leads back to this same union | An enum whose object is [`Lazy<T>`](#lazy-objects) |
+| Other recursive types, and very large nested ones | A `Boxed*` wrapper around `Box<T>` |
 | A `default` response, if no `2XX` or `3XX` one is documented | The operation's result, for any successful status |
 | Successful responses that differ | `http.ClientResponse`, undecoded and with any status, with a warning |
 
 When decoding a response, both a missing optional nullable field and an explicit `null`
 produce `.None`.
+
+## Lazy objects
+
+Some APIs return either the ID of an object or the object itself, like Stripe's expandable fields. If such
+an object leads back to the same field, its variant holds a `Lazy<T>`, which decodes it when you call `get`:
+
+```blood
+match visit.owner {
+    .Text(id) => greet(id)
+    .Owner(lazy) => { let owner = lazy.get()?; greet(owner.id) }
+    .Unrecognized(_) => {}
+}
+```
+
+Such loops can tie the types of a large API into a knot that Blood can't compile, so bopenapi has to cut
+them somewhere. It cuts them here because the text or number is usually the object's ID: you have to expect
+a missing object anyway. Loops through other fields, such as a category's parent category, stay fully decoded.
+
+- Missing fields and wrong types inside the object fail at `get` with `std.json.Bad`, not when the response arrives.
+- Every `get` decodes the object again, so keep the result.
+- `Lazy.of(owner)` makes one for a request or a test.
+- `==` compares the JSON text, so the order of the keys matters.
 
 ## Formats and lists
 

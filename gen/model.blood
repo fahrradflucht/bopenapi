@@ -47,6 +47,8 @@ priv struct Member {
     /// Discriminator values that select this member.
     priv tags: Vec<str>,
     priv boxed: bool = false,
+    /// Whether the member is kept as JSON until asked for: `Lazy<T>`.
+    priv lazy: bool = false,
 }
 
 @derive(Eq, Show)

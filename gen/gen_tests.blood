@@ -124,9 +124,30 @@ test "two types that contain each other are boxed once" {
     assert source.contains("pub b: Option<B> = .None,")
 }
 
+test "an object beside its ID is lazy only if it leads back to the union" {
+    let source = source_of(schemas("""
+    Charge:
+      type: object
+      properties:
+        customer: { anyOf: [ { type: string }, { $$ref: '#/components/schemas/Customer' } ] }
+        balance: { anyOf: [ { type: string }, { $$ref: '#/components/schemas/Balance' } ] }
+    Customer: { type: object, properties: { charges: { type: array, items: { $$ref: '#/components/schemas/Charge' } } } }
+    Balance: { type: object, properties: { customer: { $$ref: '#/components/schemas/Customer' } } }
+    Node: { type: object, properties: { parent: { anyOf: [ { type: integer }, { $$ref: '#/components/schemas/Node' } ] } } }
+    Refund: { type: object, properties: { charge: { anyOf: [ { type: string }, { $$ref: '#/components/schemas/Charge' } ] } } }
+"""))
+    assert source.contains("Customer { value: Lazy<Customer> },")
+    assert source.contains("Node { value: Lazy<Node> },")
+    // A balance leads back to its charge, but a charge never leads back to a refund.
+    assert source.contains("Balance { value: Lazy<Balance> },")
+    assert source.contains("Charge { value: Charge },")
+    assert !source.contains("Boxed")
+}
+
 test "a schema can't take a name the generated code needs" {
-    let source = source_of("components:\n  schemas:\n    Vec: { type: object, properties: { a: { type: string } } }\n")
+    let source = source_of("components:\n  schemas:\n    Vec: { type: object, properties: { a: { type: string } } }\n    Lazy: { type: object }\n")
     assert source.contains("pub struct Vec2 {")
+    assert !source.contains("pub struct Lazy {")
 }
 
 test "unsupported operations are refused, or left out on request" {

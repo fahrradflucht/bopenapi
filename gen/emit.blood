@@ -32,6 +32,40 @@ priv fn slot_text(decls: Vec<Decl>, ty: Type, boxed: bool) -> str {
     type_text(decls, ty)
 }
 
+/// The type of a union member's value.
+priv fn member_text(decls: Vec<Decl>, m: Member) -> str {
+    if m.lazy { "Lazy<${type_text(decls, m.ty)}>" } else { slot_text(decls, m.ty, m.boxed) }
+}
+
+/// What lazy union members are made of.
+priv const LAZY_SUPPORT: str = """
+
+/// An object that is kept as JSON until `get` decodes it, because it can lead back to itself.
+/// Two are equal if their JSON is the same text.
+@derive(Eq, Show)
+pub struct Lazy<T> { priv json: str }
+
+/// The object. Every call decodes it again, so keep the result.
+pub fn Lazy.get<T: std.Json>(lazy: Lazy<T>) -> T fails { std.json.Bad } { std.json.decode<T>(lazy.json)? }
+
+/// The opposite of `get`, for requests and tests.
+pub fn Lazy.of<T: std.Json>(value: T) -> Lazy<T> { Lazy<T> { json: std.json.encode(value) } }
+
+impl<T> std.Json for Lazy<T> {
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "an object", found: .Missing }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        at = start
+        std.json.skip_value_at(bytes, mut at, depth)?
+        Lazy<T> { json: bytes[start..at].to_str() ?? fail std.json.Bad { at: start, field: .None, expected: "UTF-8", found: .Other } }
+    }
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_raw_or_null(mut out, mut at, x.json) }
+}
+"""
+
 /// The default of a field whose value is known, such as a discriminator; empty if there is none.
 priv fn fixed_default(decls: Vec<Decl>, field: Field) -> str {
     let value = ""
@@ -183,7 +217,7 @@ priv fn emit_union(mut out: str, decls: Vec<Decl>, decl: Decl, tag: str, members
     line(mut out, "/// Told apart by ${first_paragraph(by)}.")
     line(mut out, "@derive(Eq)")
     line(mut out, "pub enum ${name} {")
-    for m in members { line(mut out, "    ${m.name} { value: ${slot_text(decls, m.ty, m.boxed)} },") }
+    for m in members { line(mut out, "    ${m.name} { value: ${member_text(decls, m)} },") }
     line(mut out, "    /// A value this version of the API description doesn't cover.")
     line(mut out, "    Unrecognized { value: std.json.Value },")
     line(mut out, "}")
@@ -202,7 +236,7 @@ priv fn emit_union(mut out: str, decls: Vec<Decl>, decl: Decl, tag: str, members
     for m in members {
         let tests = if tag.is_empty() { "kind is .${kind_text(m.kind)}" }
         else { std.text.join(["tag == ${quoted(t)}" for t in m.tags], " || ") }
-        let ty = slot_text(decls, m.ty, m.boxed)
+        let ty = member_text(decls, m)
         line(mut out, "        if ${tests} { return .${m.name}(std.Json.from_json_at<${ty}>(bytes, mut at, depth)?) }")
     }
     line(mut out, "        .Unrecognized(std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?)")
@@ -324,6 +358,7 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
     if uses_number_param(model) { emit_number_param(mut out) }
     if model.decls.any(|d| d.used && d.form.is_some()) { out.push(FORM_SUPPORT) }
     if model.decls.any(|d| d.used && d.multipart.is_some()) { out.push(MULTIPART_SUPPORT) }
+    if model.decls.any(|d| d.used && d.body is .Union { members, .. } && members.any(|m| m.lazy)) { out.push(LAZY_SUPPORT) }
     for decl in model.decls { if decl.used { emit_decl(mut out, model.decls, decl) } }
     for service in model.services { emit_client(mut out, model, service) }
     out

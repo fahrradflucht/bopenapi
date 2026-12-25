@@ -88,8 +88,9 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   other HTTP schemes, such as `digest`, or `mutualTLS`.
 - Clients buffer uploads in memory. They refuse responses over 8 MiB unless you raise
   `max_response_bytes`.
-- Stripe's full client doesn't compile yet: Blood 0.0.23 refuses its most deeply nested types
-  ([#2264](https://github.com/anomalyco/blood/issues/2264)).
+- Blood 0.0.23 refuses very deeply nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
+  [Lazy objects](docs/generated-code.md#lazy-objects) avoid that in the common case, where fields hold
+  either an ID or the full object. Large APIs with loops through other fields can still hit it.
 
 By default, generation fails if an operation requires an unsupported feature, such as
 a multipart body without known properties.

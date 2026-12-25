@@ -158,6 +158,26 @@ priv fn slot_boxed(body: Body, slot: u64) -> bool {
     }
 }
 
+priv fn slot_lazy(body: Body, slot: u64) -> bool {
+    if body is .Union { members, .. } { members[slot].lazy } else { false }
+}
+
+/// Makes the object in a union with a text or number lazy if it leads back to the union. Loops can
+/// tie the types of a large API into a knot that Blood can't compile, and they can be cut anywhere.
+/// Here it costs the least: the other member is most likely the object's ID, so callers have to
+/// expect a missing object anyway. The cut also doesn't depend on the order of the schemas.
+priv fn set_lazy(mut model: Model) {
+    for i in 0..model.decls.len() {
+        let .Union { tag, members } = model.decls[i].body.clone() else { continue }
+        if !tag.is_empty() || !members.any(|m| m.kind is .Str | .Number) { continue }
+        for k in 0..members.len() {
+            let .Named(id) = members[k].ty else { continue }
+            if members[k].kind is .Object && reach(model.decls, [id])[i] { members[k].lazy = true }
+        }
+        model.decls[i].body = .Union { tag, members }
+    }
+}
+
 priv fn box_slot(mut model: Model, mut names: Names, id: u64, slot: u64, target: u64) {
     model.decls[id].body = with_boxed(model.decls[id].body, slot)
     if model.decls[target].box_name.is_empty() {
@@ -173,7 +193,7 @@ priv fn settle_size(mut model: Model, mut names: Names, id: u64, sizes: Vec<u64>
     let total: u64 = if is_union { 56 } else { 0 }
     for slot in 0..types.len() {
         let bytes: u64 = 32
-        if !slot_boxed(model.decls[id].body, slot) {
+        if !slot_lazy(model.decls[id].body, slot) && !slot_boxed(model.decls[id].body, slot) {
             bytes = inline_bytes(types[slot], sizes) + 8
             if can_box && bytes > MAX_INLINE_BYTES && inline_id(types[slot]) is .Some(target) {
                 box_slot(mut model, mut names, id, slot, target)
@@ -207,6 +227,7 @@ priv fn box_inline_types(mut model: Model, mut names: Names) {
             }
             stack[top].slot = slot + 1
             let .Some(next) = inline_id(types[slot]) else { continue }
+            if slot_lazy(model.decls[id].body, slot) { continue }
             if state[next] == 0 {
                 state[next] = 1
                 stack.push(Visit { id: next, slot: 0 })

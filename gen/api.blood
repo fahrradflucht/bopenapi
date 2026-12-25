@@ -47,6 +47,7 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     for word in TAKEN_TYPES { reserve_name(mut names, word) }
     reserve_name(mut names, "NumberParam")
     reserve_name(mut names, "MultipartWriter")
+    reserve_name(mut names, "Lazy")
     let (schemes, diags) = lower_schemes(doc, root)
     if !schemes.is_empty() { reserve_name(mut names, "Auth") }
     let lo = Lower {
@@ -74,6 +75,7 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     }
     mark_reachable(mut model)
     set_tags(mut model)
+    set_lazy(mut model)
     box_inline_types(mut model, mut lo.names)
     let source = emit_model(model, options.namespace_name, source_name, sha)
     Generated { source: .Some(source), source_sha256: sha, diagnostics: std.mem.take(mut lo.diags) }

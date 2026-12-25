@@ -344,6 +344,34 @@ components:
         name: { type: string }
         children: { type: array, items: { $ref: '#/components/schemas/Category' } }
         parent: { $ref: '#/components/schemas/Category' }
+    Visit:
+      type: object
+      required: [id, owner]
+      properties:
+        id: { type: string }
+        owner:
+          description: The owner's ID, or the owner if you ask for it.
+          anyOf:
+            - type: string
+            - $ref: '#/components/schemas/Owner'
+        room:
+          anyOf:
+            - type: string
+            - $ref: '#/components/schemas/Room'
+    Owner:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        last_visit:
+          anyOf:
+            - type: string
+            - $ref: '#/components/schemas/Visit'
+    Room:
+      type: object
+      required: [floor]
+      properties:
+        floor: { type: integer }
     TextOrCount:
       oneOf:
         - type: string
