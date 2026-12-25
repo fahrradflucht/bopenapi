@@ -77,7 +77,7 @@ priv fn field_type(decl: Decl, f: Field) -> Type {
 
 /// Whether `Show` has to be written by hand, because `std.json.Value` has none to derive from.
 priv fn needs_show(body: Body) -> bool {
-    if body is .Union { .. } { return true }
+    if body is .Union { return true }
     for ty in body_types(body) { if holds_json(ty) { return true } }
     false
 }
@@ -168,7 +168,7 @@ priv fn box_slot(mut model: Model, mut names: Names, id: u64, slot: u64, target:
 /// Boxes what is too big to store inline in type `id`, and returns the size that leaves.
 priv fn settle_size(mut model: Model, mut names: Names, id: u64, sizes: Vec<u64>) -> u64 {
     let types = body_types(model.decls[id].body)
-    let is_union = model.decls[id].body is .Union { .. }
+    let is_union = model.decls[id].body is .Union
     let can_box = !(model.decls[id].body is .Wrapper(_))
     let total: u64 = if is_union { 56 } else { 0 }
     for slot in 0..types.len() {

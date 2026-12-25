@@ -277,7 +277,7 @@ priv fn MultipartWriter.field(mut w: MultipartWriter, name: str, value: std.json
         .List { items } if bracketed => {
             for i in 0..items.len() { w.field("${name}[${i}]", items[i], true, media) }
         }
-        .Object { .. } | .List { .. } => {
+        .Object | .List => {
             w.part(name, .None, if media.is_empty() { "application/json" } else { media }, std.bytes.of_str(std.json.encode(value)))
         }
         _ => w.part(name, .None, media, std.bytes.of_str(std.json.encode(value)))

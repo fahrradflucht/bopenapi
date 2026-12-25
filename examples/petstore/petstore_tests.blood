@@ -118,7 +118,7 @@ test "the response limit can be raised" {
         let photo = "x".repeat(9 * 1024 * 1024)
         http.ClientStubCtrl.on_put("/photos/mia", 200, photo)
         let refused = try { let _ = PhotosUploadsApi { base: "http://x" }.upload_photo("mia", .ImagePng, [])?; false } catch {
-            http.ClientError.Response { kind, .. } => kind is .BodyTooLarge { .. }
+            http.ClientError.Response { kind, .. } => kind is .BodyTooLarge
             http.ClientError.Request { .. } => false
         }
         assert refused

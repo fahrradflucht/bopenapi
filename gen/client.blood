@@ -187,7 +187,7 @@ priv fn emit_client_support(mut out: str, model: Model) {
             .Basic => has_basic = true
             .Key { place: .Query, .. } => has_query_key = true
             .Key { place: .Cookie, .. } => has_cookie = true
-            .Key { .. } | .Token => ()
+            .Key | .Token => ()
         }
     }
     for service in services {
