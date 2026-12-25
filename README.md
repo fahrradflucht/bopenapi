@@ -70,8 +70,8 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   constraints such as `minLength` or `pattern`.
 - Clients always send a request body when the operation defines one, even if it's optional.
 - Clients buffer uploads in memory and limit responses to 8 MiB.
-- Stripe's full client doesn't compile yet: Blood 0.0.22 runs out of memory at 24 GB. Blood
-  also refuses some nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
+- Stripe's full client doesn't compile yet: Blood 0.0.23 refuses its most deeply nested types
+  ([#2264](https://github.com/anomalyco/blood/issues/2264)) and most of its services.
 
 By default, generation fails if an operation requires an unsupported feature, such as
 multiple parameters in one path segment or a multipart body without known properties.
