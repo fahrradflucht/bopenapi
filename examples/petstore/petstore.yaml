@@ -220,7 +220,46 @@ paths:
         '202': { description: Will be cancelled }
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
+  /staff:
+    get:
+      tags: [staff]
+      operationId: listStaff
+      security: [ { badge: ['staff:read'] }, { api-key: [], app: [] } ]
+      parameters: [ { name: limit, in: query, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: Their names.
+          content: { application/json: { schema: { type: array, items: { type: string } } } }
+  /staff/me:
+    get:
+      tags: [staff]
+      operationId: getMe
+      description: The person behind the session, if there is one.
+      security: [ {}, { session: [] } ]
+      responses:
+        '200':
+          description: A name.
+          content: { application/json: { schema: { type: string } } }
+  /staff/session:
+    post:
+      tags: [staff]
+      operationId: createSession
+      security: [ { password: [] } ]
+      responses:
+        '204': { description: Signed in. }
 components:
+  securitySchemes:
+    badge:
+      type: oauth2
+      description: The access token of an employee.
+      flows:
+        clientCredentials:
+          tokenUrl: https://login.petstore.example/token
+          scopes: { 'staff:read': See who works here. }
+    api-key: { type: apiKey, in: header, name: X-Api-Key }
+    app: { type: apiKey, in: query, name: app_id }
+    session: { type: apiKey, in: cookie, name: sid }
+    password: { type: http, scheme: basic }
   parameters:
     clinic-id:
       name: clinic

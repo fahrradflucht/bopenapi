@@ -319,7 +319,8 @@ priv fn emit_model(model: Model, namespace_name: str, source_name: str, source_s
         line(mut out, "/// The server of ${std.text.join(users, ", ")}.")
         line(mut out, "pub const ${model.servers[i].constant}: str = ${quoted(model.servers[i].url)}")
     }
-    emit_client_support(mut out, model.services)
+    emit_client_support(mut out, model)
+    emit_auth(mut out, model)
     if uses_number_param(model) { emit_number_param(mut out) }
     if model.decls.any(|d| d.used && d.form.is_some()) { out.push(FORM_SUPPORT) }
     if model.decls.any(|d| d.used && d.multipart.is_some()) { out.push(MULTIPART_SUPPORT) }

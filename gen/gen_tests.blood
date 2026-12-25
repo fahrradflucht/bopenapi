@@ -565,12 +565,19 @@ paths:
       operationId: a
       parameters: [ { name: q, in: query, allowReserved: true, schema: { type: string } } ]
       responses: { '204': { description: d } }
-components: { securitySchemes: { key: { type: apiKey, in: header, name: X-Key } } }
+components:
+  securitySchemes:
+    key: { type: apiKey, in: header, name: X-Key }
+    digest: { type: http, scheme: digest }
+security: [ { digest: [] }, { gone: [] } ]
 """, false)
     assert made.source.is_some()
     let said = messages(made)
     assert said.contains("`allowReserved` is ignored")
-    assert said.contains("#/components/securitySchemes: clients don't add credentials")
+    assert said.contains("#/components/securitySchemes/key: no operation asks for `key`")
+    assert said.contains("#/components/securitySchemes/digest: clients don't send `digest`, because the HTTP scheme `digest`")
+    assert said.contains("#/security: the security scheme `gone` is not declared")
+    assert made.source is .Some(source) && !source.contains("Auth")
 }
 
 test "a default response is only a success if no other one is documented" {
@@ -602,4 +609,34 @@ paths:
     assert source.contains("pub fn TwoApi.x(api: TwoApi) -> XResponse needs")
     assert source.contains("pub fn TwoApi.x_2(api: TwoApi) -> XResponse2 needs")
     assert !source.contains("OneApi.x_2") && !source.contains("TwoApi.x_3") && !source.contains("XResponse3")
+}
+
+test "an operation uses the document's security unless it has its own" {
+    let source = source_of("""
+security: [ { http: [] } ]
+paths:
+  /a:
+    get: { operationId: a, responses: { '204': { description: d } } }
+    put: { operationId: b, security: [], responses: { '204': { description: d } } }
+    post:
+      operationId: c
+      security: [ { http: [read] }, { key: [] }, { http: [write] } ]
+      parameters: [ { name: X-Key, in: header, schema: { type: string } } ]
+      responses: { '204': { description: d } }
+components:
+  schemas:
+    Auth: { type: object, properties: { a: { type: string } } }
+  securitySchemes:
+    http: { type: http, scheme: Bearer }
+    key: { $$ref: '#/components/securitySchemes/original' }
+    original: { type: apiKey, in: header, name: X-Key }
+""")
+    assert source.contains("pub fn DefaultApi.a(api: DefaultApi) needs { http.Call, Auth } fails")
+    assert source.contains("pub fn DefaultApi.b(api: DefaultApi) needs { http.Call } fails")
+    assert source.contains("/// Credentials: `http_auth` (read), or `key`, or `http_auth` (write).")
+    assert source.contains("that `Auth` has: `http_auth`, or `key`.")
+    // A header the caller passes replaces the one from `Auth`.
+    assert source.contains("    add_credentials_2(mut request)?\n    if x_key is .Some(value) { set_header(")
+    assert source.contains("pub struct Auth2 {")
+    assert !source.contains("fn original()")
 }

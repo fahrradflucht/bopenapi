@@ -108,6 +108,35 @@ priv struct ErrorCase { priv status: str, priv ty: Type }
 @derive(Copy, Eq, Show)
 priv enum BodyFormat { Json, Form, Raw, Multipart }
 
+/// How a client sends the credentials of a security scheme.
+@derive(Eq, Show)
+priv enum SchemeKind {
+    /// `Authorization: Bearer`.
+    Token,
+    /// `Authorization: Basic`.
+    Basic,
+    Key { place: ParamPlace, wire: str },
+}
+
+@derive(Eq, Show)
+priv struct Scheme {
+    /// Its key in the document.
+    priv key: str,
+    /// Its function in the service `Auth`.
+    priv name: str,
+    priv kind: SchemeKind,
+    priv doc: str,
+}
+
+/// The credentials that an operation accepts.
+@derive(Eq, Show)
+priv struct Security {
+    /// Each option lists the schemes it needs together, as places in [[Model]]`.schemes`.
+    priv options: Vec<Vec<u64>> = [],
+    /// The options with their scopes, for people.
+    priv doc: str = "",
+}
+
 /// What an operation sends.
 @derive(Eq, Show)
 priv struct RequestBody {
@@ -137,6 +166,7 @@ priv struct Operation {
     /// The `Accept` header: the formats it can decode. Empty if no response has a body.
     priv accept: str = "",
     priv errors: Vec<ErrorCase>,
+    priv security: Security,
 }
 
 /// A server that only some operations use.
@@ -166,4 +196,5 @@ priv struct Model {
     priv decls: Vec<Decl>,
     priv services: Vec<Service>,
     priv servers: Vec<Server> = [],
+    priv schemes: Vec<Scheme> = [],
 }

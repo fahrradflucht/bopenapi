@@ -1,0 +1,216 @@
+/// Turns security schemes into the service `Auth`, which the caller provides, and security requirements
+/// into functions that add its credentials to a request.
+namespace bopenapi.gen
+
+/// Names that the functions which add credentials use themselves.
+priv const TAKEN_SCHEMES: [str; 3] = ["http", "std", "request"]
+
+/// Every scheme that a client can send. The others are reported.
+priv fn lower_schemes(doc: yaml.Doc, root: yaml.NodeId) -> (Vec<Scheme>, Vec<Diagnostic>) {
+    let out: Vec<Scheme> = []
+    let diags: Vec<Diagnostic> = []
+    let .Some(components) = child(doc, root, "components") else { return (out, diags) }
+    let .Some(listed) = child(doc, components, "securitySchemes") else { return (out, diags) }
+    let names = new_names()
+    for entry in entries(doc, listed) {
+        let at = under("#/components/securitySchemes", entry.key)
+        let sent = try {
+            let node = deref(doc, entry.node, at)?.node
+            (scheme_kind(doc, node)?, summary_of(doc, node))
+        } catch {
+            BadRef { message } | Refused { message } => {
+                let message = "clients don't send `${entry.key}`, because ${message}"
+                diags.push(Diagnostic { severity: .Warning, at, message })
+                continue
+            }
+        }
+        let wanted = snake(entry.key)
+        if is_keyword(wanted) || TAKEN_SCHEMES.any(|word| word == wanted) { wanted = "${wanted}_auth" }
+        out.push(Scheme { key: entry.key.clone(), name: claim_name(mut names, wanted), kind: sent.0, doc: sent.1 })
+    }
+    (out, diags)
+}
+
+priv fn scheme_kind(doc: yaml.Doc, node: yaml.NodeId) -> SchemeKind fails { Refused } {
+    let kind = text_at(doc, node, "type") ?? ""
+    if kind == "oauth2" || kind == "openIdConnect" { return .Token }
+    if kind == "http" {
+        let scheme = std.text.ascii_lower_str(text_at(doc, node, "scheme") ?? "")
+        if scheme == "bearer" { return .Token }
+        if scheme == "basic" { return .Basic }
+        fail Refused { message: "the HTTP scheme `${scheme}` is not supported" }
+    }
+    if kind == "apiKey" {
+        let wire = text_at(doc, node, "name") ?? ""
+        let where_text = text_at(doc, node, "in") ?? ""
+        if wire.is_empty() { fail Refused { message: "it has no `name`" } }
+        if place_named(where_text) is .Some(place) && !(place is .Path) { return .Key { place, wire } }
+        fail Refused { message: "a key can't be in `${where_text}`" }
+    }
+    if kind == "mutualTLS" { fail Refused { message: "a client certificate belongs to the connection" } }
+    fail Refused { message: "its type `${kind}` is not supported" }
+}
+
+/// What the operation at `op` requires, which is what the document does unless it says otherwise.
+priv fn lower_security(doc: yaml.Doc, mut lo: Lower, op: Target) -> Security {
+    let root = doc.root_id() ?? return Security {}
+    let is_own = has(doc, op.node, "security")
+    let out = Security {}
+    let cases: Vec<str> = []
+    let is_optional = false
+    for option in list_at(doc, if is_own { op.node } else { root }, "security") {
+        let schemes: Vec<u64> = []
+        let parts: Vec<str> = []
+        let listed = entries(doc, option)
+        if listed.is_empty() { is_optional = true }
+        for entry in listed {
+            let found: Option<u64> = .None
+            for i in 0..lo.schemes.len() { if lo.schemes[i].key == entry.key { found = .Some(i) } }
+            let .Some(id) = found else {
+                if node_at(doc, under("#/components/securitySchemes", entry.key)).is_none() {
+                    let at = if is_own { "${op.at}/security" } else { "#/security" }
+                    let message = "the security scheme `${entry.key}` is not declared, so clients don't send it"
+                    if !lo.diags.any(|d| d.at == at && d.message == message) { warn(mut lo, at, message) }
+                }
+                continue
+            }
+            schemes.push(id)
+            let scopes = [first_paragraph(doc.as_str(s) ?? "") for s in elements(doc, entry.node)]
+            let name = "`${lo.schemes[id].name}`"
+            parts.push(if scopes.is_empty() { name } else { "${name} (${std.text.join(scopes, ", ")})" })
+        }
+        if schemes.is_empty() { continue }
+        cases.push(std.text.join(parts, " and "))
+        if !out.options.contains(schemes) { out.options.push(schemes) }
+    }
+    if !cases.is_empty() {
+        if is_optional { cases.push("none") }
+        out.doc = "Credentials: ${std.text.join(cases, ", or ")}."
+    }
+    out
+}
+
+/// The schemes that operations use, in document order.
+priv fn used_schemes(services: Vec<Service>, count: u64) -> Vec<u64> {
+    [i for i in 0..count if services.any(|s| s.operations.any(|op| op.security.options.any(|o| o.contains(i))))]
+}
+
+/// Every different requirement. Its place here numbers the function that [[adder_name]] names.
+priv fn requirements(services: Vec<Service>) -> Vec<Vec<Vec<u64>>> {
+    let out: Vec<Vec<Vec<u64>>> = []
+    for service in services {
+        for op in service.operations {
+            let options = op.security.options
+            if !options.is_empty() && !out.contains(options) { out.push(options.clone()) }
+        }
+    }
+    out
+}
+
+/// The function that adds the credentials for `op`.
+priv fn adder_name(all: Vec<Vec<Vec<u64>>>, op: Operation) -> str {
+    for i in 0..all.len() { if all[i] == op.security.options && i > 0 { return "add_credentials_${i + 1}" } }
+    "add_credentials"
+}
+
+priv fn credential_type(kind: SchemeKind) -> str { if kind is .Basic { "Auth.Basic" } else { "str" } }
+
+priv fn scheme_doc(mut out: str, scheme: Scheme) {
+    doc_lines(mut out, "    ", scheme.doc)
+    line(mut out, match scheme.kind {
+        .Token => "    /// Sent as `Authorization: Bearer`."
+        .Basic => "    /// Sent as `Authorization: Basic`."
+        .Key { place: .Query, wire } => "    /// Sent as the query parameter `${wire}`."
+        .Key { place: .Cookie, wire } => "    /// Sent as the cookie `${wire}`."
+        .Key { wire, .. } => "    /// Sent as the header `${wire}`."
+    })
+}
+
+/// The service `Auth`, and a layer with fixed credentials.
+priv fn emit_auth(mut out: str, model: Model) {
+    let used = [model.schemes[i].clone() for i in used_schemes(model.services, model.schemes.len())]
+    if used.is_empty() { return }
+    if used.any(|s| s.kind is .Basic) {
+        line(mut out, "")
+        line(mut out, "/// The credentials for HTTP basic authentication.")
+        line(mut out, "@derive(Eq)")
+        line(mut out, "pub struct Auth.Basic {")
+        line(mut out, "    /// Can't contain `:`.")
+        line(mut out, "    pub username: str,")
+        line(mut out, "    pub password: str,")
+        line(mut out, "}")
+    }
+    line(mut out, "")
+    line(mut out, "/// Supplies the credentials that operations ask for. `.None` means that there are none. If that leaves")
+    line(mut out, "/// an operation without any it accepts, its request is sent without credentials.")
+    line(mut out, "///")
+    line(mut out, "/// Provide `Auth.Fixed`, or a layer of your own, for example to renew a token.")
+    line(mut out, "pub shareable service Auth {")
+    for s in used {
+        scheme_doc(mut out, s)
+        line(mut out, "    fn ${s.name}() -> Option<${credential_type(s.kind)}> fails { http.ClientError }")
+    }
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "/// The credentials for [[Auth.Fixed]].")
+    line(mut out, "@derive(Eq)")
+    line(mut out, "pub struct Auth.Credentials {")
+    for s in used {
+        scheme_doc(mut out, s)
+        line(mut out, "    pub ${s.name}: Option<${credential_type(s.kind)}> = .None,")
+    }
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "/// Supplies the same credentials every time.")
+    line(mut out, "pub layer Auth.Fixed(move credentials: Auth.Credentials): Auth {")
+    for s in used {
+        line(mut out, "    fn ${s.name}() -> Option<${credential_type(s.kind)}> { credentials.${s.name}.clone() }")
+    }
+    line(mut out, "}")
+    let all = requirements(model.services)
+    for i in 0..all.len() { emit_adder(mut out, model.schemes, all[i], i) }
+}
+
+priv fn emit_adder(mut out: str, schemes: Vec<Scheme>, options: Vec<Vec<u64>>, index: u64) {
+    let cases = [std.text.join(["`${schemes[id].name}`" for id in option], " and ") for option in options]
+    line(mut out, "")
+    line(mut out, "/// Adds the first of these that `Auth` has: ${std.text.join(cases, ", or ")}.")
+    let name = if index == 0 { "add_credentials" } else { "add_credentials_${index + 1}" }
+    line(mut out, "priv fn ${name}(mut request: http.ClientRequest) needs { Auth } fails { http.ClientError } {")
+    for i in 0..options.len() {
+        let found = ["Auth.${schemes[id].name}()? is .Some(${schemes[id].name})" for id in options[i]]
+        line(mut out, "    if ${std.text.join(found, " && ")} {")
+        for id in options[i] {
+            let value = schemes[id].name
+            line(mut out, match schemes[id].kind {
+                .Token => "        set_header(mut request, \"Authorization\", \"Bearer $${${value}}\")?"
+                .Basic => "        set_basic(mut request, ${value})?"
+                .Key { place: .Query, wire } => "        add_query(mut request, ${quoted(wire)}, ${value})"
+                .Key { place: .Cookie, wire } => "        add_cookie(mut request, ${quoted(wire)}, ${value})?"
+                .Key { wire, .. } => "        set_header(mut request, ${quoted(wire)}, ${value})?"
+            })
+        }
+        if i + 1 < options.len() { line(mut out, "        return") }
+        line(mut out, "    }")
+    }
+    line(mut out, "}")
+}
+
+priv const BASIC_SUPPORT: str = """
+
+priv fn set_basic(mut request: http.ClientRequest, basic: Auth.Basic) fails { http.ClientError } {
+    let text = std.enc.base64_str(std.bytes.of_str("$${basic.username}:$${basic.password}"), .Standard)
+    set_header(mut request, "Authorization", "Basic $${text}")?
+}
+"""
+
+priv const ADD_QUERY_SUPPORT: str = """
+
+/// Adds a query parameter to a finished URL.
+priv fn add_query(mut request: http.ClientRequest, name: str, value: str) {
+    request.url.push(if request.url.contains("?") { "&" } else { "?" })
+    std.url.encode_component(mut request.url, name)
+    request.url.push("=")
+    std.url.encode_component(mut request.url, value)
+}
+"""

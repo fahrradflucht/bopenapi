@@ -10,9 +10,13 @@ priv fn param_text(decls: Vec<Decl>, p: Param) -> str {
 
 priv fn operation_doc_lines(mut out: str, decls: Vec<Decl>, op: Operation) {
     doc_lines(mut out, "", op.doc)
+    if !op.security.doc.is_empty() {
+        if !op.doc.is_empty() { line(mut out, "///") }
+        doc_lines(mut out, "", op.security.doc)
+    }
     if op.errors.is_empty() { return }
     let cases = ["${e.status} `${type_text(decls, e.ty)}`" for e in op.errors]
-    if !op.doc.is_empty() { line(mut out, "///") }
+    if !op.doc.is_empty() || !op.security.doc.is_empty() { line(mut out, "///") }
     line(mut out, "/// Error bodies: ${std.text.join(cases, ", ")}.")
 }
 
@@ -47,12 +51,13 @@ priv fn emit_each(mut out: str, op: Operation, p: Param, call: str) {
 }
 
 /// The method that builds the request of `op`.
-priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) {
+priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>, required: Vec<Vec<Vec<u64>>>) {
+    let has_auth = !op.security.options.is_empty()
     let api = free_name(op, "api")
     let request = free_name(op, "request")
     line(mut out, "")
     line(mut out, "/// The request that `${op.name}` sends.")
-    signature(mut out, "pub fn ${service}.${op.request_name}", args, " -> http.ClientRequest fails { http.ClientError } {")
+    signature(mut out, "pub fn ${service}.${op.request_name}", args, " -> http.ClientRequest${if has_auth { " needs { Auth }" } else { "" }} fails { http.ClientError } {")
 
     let path = quoted(op.path.literals[0])
     if op.path.params.len() > 0 {
@@ -80,12 +85,14 @@ priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) 
     }
     let variant = pascal(op.method)
     let start = "new_request(.${variant}, ${api}.base, ${path}, ${query}, ${api}.max_response_bytes, ${quoted(op.accept)})?"
-    if op.body.is_none() && !op.params.any(|p| p.place is .Header | .Cookie) {
+    if op.body.is_none() && !has_auth && !op.params.any(|p| p.place is .Header | .Cookie) {
         line(mut out, "    ${start}")
         line(mut out, "}")
         return
     }
     line(mut out, "    let ${request} = ${start}")
+    // Before the parameters, so that a header the caller passes wins.
+    if has_auth { line(mut out, "    ${adder_name(required, op)}(mut ${request})?") }
     for p in op.params {
         let set = if p.joined { "set_header_list" } else { "set_header" }
         if p.place is .Header { emit_each(mut out, op, p, "${set}(mut ${request}, ${quoted(p.wire)}, @)?") }
@@ -118,7 +125,7 @@ priv fn emit_request(mut out: str, service: str, op: Operation, args: Vec<str>) 
     line(mut out, "}")
 }
 
-priv fn emit_operation(mut out: str, decls: Vec<Decl>, service: str, op: Operation) {
+priv fn emit_operation(mut out: str, decls: Vec<Decl>, service: str, op: Operation, required: Vec<Vec<Vec<u64>>>) {
     let api = free_name(op, "api")
     let args: Vec<str> = ["${api}: ${service}"]
     let sent: Vec<str> = []
@@ -132,7 +139,7 @@ priv fn emit_operation(mut out: str, decls: Vec<Decl>, service: str, op: Operati
     line(mut out, "")
     operation_doc_lines(mut out, decls, op)
     let returns = if op.returns is .Unit { "" } else { " -> ${type_text(decls, op.returns)}" }
-    signature(mut out, "pub fn ${service}.${op.name}", args, "${returns} needs { http.Call } fails { http.ClientError } {")
+    signature(mut out, "pub fn ${service}.${op.name}", args, "${returns} needs { ${if op.security.options.is_empty() { "http.Call" } else { "http.Call, Auth" }} } fails { http.ClientError } {")
     let response = "http.Call.execute(${api}.${op.request_name}(${std.text.join(sent, ", ")})?)?"
     let ok = "${response}.filter_status_ok()?"
     line(mut out, match op.returns {
@@ -143,7 +150,7 @@ priv fn emit_operation(mut out: str, decls: Vec<Decl>, service: str, op: Operati
         _ => "    ${ok}.json<${type_text(decls, op.returns)}>()?"
     })
     line(mut out, "}")
-    emit_request(mut out, service, op, args)
+    emit_request(mut out, service, op, args, required)
 }
 
 priv fn emit_client(mut out: str, model: Model, service: Service) {
@@ -160,17 +167,29 @@ priv fn emit_client(mut out: str, model: Model, service: Service) {
     line(mut out, "    /// A longer response fails with `http.ResponseError.BodyTooLarge`.")
     line(mut out, "    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,")
     line(mut out, "}")
-    for op in service.operations { emit_operation(mut out, model.decls, service.name, op) }
+    let required = requirements(model.services)
+    for op in service.operations { emit_operation(mut out, model.decls, service.name, op, required) }
 }
 
-/// The functions that the clients in `services` call.
-priv fn emit_client_support(mut out: str, services: Vec<Service>) {
+/// The functions that the clients in `model` call.
+priv fn emit_client_support(mut out: str, model: Model) {
+    let services = model.services
     let has_segment = false
     let has_segment_list = false
     let has_query = false
     let has_query_list = false
     let has_header_list = false
     let has_cookie = false
+    let has_basic = false
+    let has_query_key = false
+    for i in used_schemes(services, model.schemes.len()) {
+        match model.schemes[i].kind {
+            .Basic => has_basic = true
+            .Key { place: .Query, .. } => has_query_key = true
+            .Key { place: .Cookie, .. } => has_cookie = true
+            .Key { .. } | .Token => ()
+        }
+    }
     for service in services {
         for op in service.operations {
             for p in op.params {
@@ -191,6 +210,8 @@ priv fn emit_client_support(mut out: str, services: Vec<Service>) {
     if has_query_list { out.push(QUERY_LIST_SUPPORT) }
     if has_header_list { out.push(HEADER_LIST_SUPPORT) }
     if has_cookie { out.push(COOKIE_SUPPORT) }
+    if has_basic { out.push(BASIC_SUPPORT) }
+    if has_query_key { out.push(ADD_QUERY_SUPPORT) }
 }
 
 priv const REQUEST_SUPPORT: str = """

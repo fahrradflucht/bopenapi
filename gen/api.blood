@@ -46,12 +46,20 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     for word in TAKEN_TYPES { reserve_name(mut names, word) }
     reserve_name(mut names, "NumberParam")
     reserve_name(mut names, "MultipartWriter")
-    let lo = Lower { refs: Map.new(), merged: Map.new(), component_names: Map.new(), names, skip_unsupported: options.skip_unsupported }
+    let (schemes, diags) = lower_schemes(doc, root)
+    if !schemes.is_empty() { reserve_name(mut names, "Auth") }
+    let lo = Lower {
+        refs: Map.new(), merged: Map.new(), component_names: Map.new(), names, diags, schemes,
+        skip_unsupported: options.skip_unsupported,
+    }
     lower_components(doc, mut lo, root)
     let servers: Vec<Server> = []
     let services = lower_services(doc, mut lo, root, mut servers)
-    if child(doc, root, "components") is .Some(components) && has(doc, components, "securitySchemes") {
-        warn(mut lo, "#/components/securitySchemes", "clients don't add credentials; provide a layer such as `http.Client.Bearer`")
+    let used = used_schemes(services, lo.schemes.len())
+    for i in 0..lo.schemes.len() {
+        if used.contains(i) { continue }
+        let key = lo.schemes[i].key.clone()
+        warn(mut lo, under("#/components/securitySchemes", key), "no operation asks for `${key}` in its `security`, so clients don't send it")
     }
     let title = ""
     if child(doc, root, "info") is .Some(info) { title = first_paragraph(text_at(doc, info, "title") ?? "") }
@@ -59,7 +67,10 @@ pub fn generate(source_name: str, text: str, options: Options) -> Generated {
     for d in lo.diags {
         if d.severity is .Error { return Generated { source: .None, source_sha256: sha, diagnostics: lo.diags } }
     }
-    let model = Model { title, base_url: base_url(doc, root), decls: std.mem.take(mut lo.decls), services, servers }
+    let model = Model {
+        title, base_url: base_url(doc, root), decls: std.mem.take(mut lo.decls), services, servers,
+        schemes: std.mem.take(mut lo.schemes),
+    }
     mark_reachable(mut model)
     set_tags(mut model)
     box_inline_types(mut model, mut lo.names)

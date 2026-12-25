@@ -41,6 +41,7 @@ priv struct Lower {
     priv component_names: Map<str, str>,
     priv names: Names,
     priv diags: Vec<Diagnostic> = [],
+    priv schemes: Vec<Scheme> = [],
     /// Whether unsupported parts are left out instead of refused.
     priv skip_unsupported: bool = false,
     priv refused: u64 = 0,

@@ -17,6 +17,50 @@ let request = api.get_pet_request("7")?.with_timeout(.streaming())
 let response = http.Call.execute(request)?
 ```
 
+## Authentication
+
+The service `Auth` has one function for each security scheme that an operation uses:
+
+| Security scheme | Type | Sent as |
+|---|---|---|
+| `http` with `bearer`, `oauth2`, `openIdConnect` | `str` | `Authorization: Bearer` |
+| `http` with `basic` | `Auth.Basic` | `Authorization: Basic` |
+| `apiKey` | `str` | The header, query parameter or cookie it names |
+
+Operations with credentials have `needs { Auth }`, so the compiler tells you if you forget to provide it.
+An operation sends the first option in its `security` that `Auth` has every credential for. If there is
+none, it sends the request without credentials. Its doc comment lists the options and their scopes.
+
+To authenticate in another way, provide `Auth.Fixed` without credentials and a layer of the HTTP client.
+Such a layer only fills in a header that the request doesn't have yet:
+
+```blood
+provide {
+    http.Client.Host, http.Client.DefaultHeader("Authorization", "Token ${token}"),
+    http.Call.FromClient, petstore.Auth.Fixed(petstore.Auth.Credentials {}),
+} { .. }
+```
+
+If the document has no `security`, there is no `Auth`, and the layer alone is enough. For a single request,
+change what the `*_request` method returns.
+
+To renew a token, or read it from somewhere else, write your own layer for `Auth`:
+
+```blood
+layer FromVault: petstore.Auth needs { http.Client } {
+    fn badge() -> Option<str> fails { http.ClientError } { .Some(read_token()?) }
+    fn api_key() -> Option<str> { .None }
+    // And the other functions of `Auth`.
+}
+```
+
+It is asked before every request, so it should cache what it fetches. The
+[Petstore tests](../examples/petstore/petstore_tests.blood) have a layer, `SignIn`, that gets a token with
+a client ID and secret and renews it when it expires.
+
+`http.Client.Redirects` removes `Authorization` and cookies when a redirect leads to another host, but not
+API keys in other headers. A key in the query is part of the URL, which `http.ClientError` contains.
+
 ## Schema types
 
 | OpenAPI | Blood |

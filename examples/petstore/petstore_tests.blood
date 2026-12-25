@@ -272,3 +272,97 @@ test "a file that contains the boundary gets another one" {
     assert content_type == "multipart/form-data; boundary=bopenapi-part-1"
     assert (std.text.from_utf8(body)?).contains("x --bopenapi-part-0 y\r\n--bopenapi-part-1--\r\n")
 }
+
+test "an operation sends the first credentials it accepts that are complete" {
+    let api = StaffApi { base: "http://x" }
+    let keys = Auth.Credentials { api_key: .Some("k"), app: .Some("a&b") }
+    provide { Auth.Fixed(Auth.Credentials { badge: .Some("t"), ..keys.clone() }) } {
+        let request = api.list_staff_request(.Some(2))?
+        assert request.headers.get("Authorization") == .Some("Bearer t")
+        assert !request.headers.contains("X-Api-Key") && request.url == "http://x/staff?limit=2"
+    }
+    provide { Auth.Fixed(keys) } {
+        let request = api.list_staff_request(.Some(2))?
+        assert !request.headers.contains("Authorization")
+        assert request.headers.get("X-Api-Key") == .Some("k")
+        assert request.url == "http://x/staff?limit=2&app_id=a%26b"
+        assert api.list_staff_request(.None)?.url == "http://x/staff?app_id=a%26b"
+    }
+    // One of two keys that belong together is not enough.
+    provide { Auth.Fixed(Auth.Credentials { api_key: .Some("k") }) } {
+        let request = api.list_staff_request(.None)?
+        assert !request.headers.contains("X-Api-Key") && request.url == "http://x/staff"
+    }
+}
+
+test "a session is a cookie, and a password is encoded" {
+    let api = StaffApi { base: "http://x" }
+    let password = Auth.Basic { username: "Aladdin", password: "open sesame" }
+    provide { Auth.Fixed(Auth.Credentials { session: .Some("s1"), password: .Some(password) }) } {
+        assert api.get_me_request()?.headers.get("Cookie") == .Some("sid=s1")
+        // The example from RFC 7617.
+        let request = api.create_session_request()?
+        assert request.headers.get("Authorization") == .Some("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    }
+}
+
+test "a layer of the HTTP client can authenticate instead" {
+    provide { http.Client.Stub(.empty()), http.Client.Bearer("mine"), http.Call.FromClient, Auth.Fixed(Auth.Credentials {}) } {
+        http.ClientStubCtrl.on_get("/staff", 200, "[]")
+        assert StaffApi { base: "http://x" }.list_staff(.None)?.is_empty()
+        assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .Some("Bearer mine")
+    }
+}
+
+@derive(std.Json)
+priv struct Granted { priv access_token: str, priv expires_in: i64 }
+
+priv struct Cached { priv token: str, priv expires_at: i64 }
+
+/// Signs in with a client ID and secret, and again when the token expires.
+priv layer SignIn(move id: str, move secret: str): Auth needs { http.Client, std.sys.Clock } {
+    let cache: std.sync.Shared<std.sync.Mutex<Cached>> = std.sync.Shared.new_mutex<Cached>(Cached { token: "", expires_at: 0 })
+
+    fn badge() -> Option<str> fails { http.ClientError } {
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let known = std.sync.Shared.with_mutex(cache, { c => if now < c.expires_at { c.token.clone() } else { "" } })
+        if !known.is_empty() { return .Some(known) }
+        let form = "grant_type=client_credentials&client_id="
+        std.url.encode_form(mut form, id)
+        form.push("&client_secret=")
+        std.url.encode_form(mut form, secret)
+        let request = http.ClientRequest.post("https://login.petstore.example/token").with_text_body(form)
+        request.headers.set("Content-Type", "application/x-www-form-urlencoded") ?? ()
+        let granted = http.Client.execute(request)?.filter_status_ok()?.json<Granted>()?
+        let token = granted.access_token.clone()
+        std.sync.Shared.with_mutex(cache, { mut c =>
+            c = Cached { token: granted.access_token.clone(), expires_at: now + granted.expires_in - 30 }
+        })
+        .Some(token)
+    }
+    fn api_key() -> Option<str> { .None }
+    fn app() -> Option<str> { .None }
+    fn session() -> Option<str> { .None }
+    fn password() -> Option<Auth.Basic> { .None }
+}
+
+test "a layer of your own can fetch and renew a token" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient, std.sys.Clock.Test, SignIn("id", "s&t") } {
+        let api = StaffApi { base: "http://x" }
+        http.ClientStubCtrl.on_post("/token", 200, r#"{"access_token":"t1","expires_in":3600}"#)
+        http.ClientStubCtrl.on_get("/staff", 200, "[]")
+        let _ = api.list_staff(.None)?
+        let _ = api.list_staff(.None)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        assert sent[0].body is .Text(form) && form == "grant_type=client_credentials&client_id=id&client_secret=s%26t"
+        assert sent[2].headers.get("Authorization") == .Some("Bearer t1")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_post("/token", 200, r#"{"access_token":"t2","expires_in":3600}"#)
+        http.ClientStubCtrl.on_get("/staff", 200, "[]")
+        std.sys.Clock.Test.advance(std.time.nanos(3_600_000_000_000))
+        let _ = api.list_staff(.None)?
+        assert http.ClientStubCtrl.requests()[1].headers.get("Authorization") == .Some("Bearer t2")
+    }
+}

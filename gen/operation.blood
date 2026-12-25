@@ -438,6 +438,7 @@ priv fn lower_operation(
         doc: operation_doc(doc, op.node), params: ordered(params),
         body, body_name: claim_name(mut names, "body"), returns: outcomes.returns,
         returns_text: outcomes.returns_text, accept: outcomes.accept, errors: outcomes.errors,
+        security: lower_security(doc, mut lo, op),
     })
 }
 
