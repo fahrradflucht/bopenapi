@@ -562,7 +562,6 @@ test "what clients leave to the caller is reported" {
 paths:
   /a:
     get:
-      tags: [one, two]
       operationId: a
       parameters: [ { name: q, in: query, allowReserved: true, schema: { type: string } } ]
       responses: { '204': { description: d } }
@@ -570,7 +569,6 @@ components: { securitySchemes: { key: { type: apiKey, in: header, name: X-Key } 
 """, false)
     assert made.source.is_some()
     let said = messages(made)
-    assert said.contains("/get/tags: the operation is only in the client of its first tag, `one`")
     assert said.contains("`allowReserved` is ignored")
     assert said.contains("#/components/securitySchemes: clients don't add credentials")
 }
@@ -589,4 +587,19 @@ test "a wildcard is never sent as a format" {
     let source = source_of("paths:\n  /a:\n    post: { operationId: a, requestBody: { ${any} }, responses: { '200': { description: d, ${any} } } }\n")
     assert source.contains("\"/a\", \"\", api.max_response_bytes, \"application/json\")?")
     assert !source.contains("application/*+json")
+}
+
+test "an operation is in the client of each of its tags and shares its types" {
+    let ok = "responses: { '200': { description: d, content: { application/json: { schema: { type: object, properties: { a: { type: string } } } } } } }"
+    let source = source_of("""
+paths:
+  /a:
+    get: { tags: [two], operationId: x, $${ok} }
+    put: { tags: [one, two, one], operationId: x, $${ok} }
+""".replace("$${ok}", ok))
+    // `x` is taken in the second client, but not in the first.
+    assert source.contains("pub fn OneApi.x(api: OneApi) -> XResponse2 needs")
+    assert source.contains("pub fn TwoApi.x(api: TwoApi) -> XResponse needs")
+    assert source.contains("pub fn TwoApi.x_2(api: TwoApi) -> XResponse2 needs")
+    assert !source.contains("OneApi.x_2") && !source.contains("TwoApi.x_3") && !source.contains("XResponse3")
 }

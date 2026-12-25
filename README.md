@@ -68,7 +68,6 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
 - Bundle external references into one document before generating.
 - The generator ignores `readOnly` and `writeOnly`. Generated types don't enforce
   constraints such as `minLength` or `pattern`.
-- An operation with several tags is only in the client of its first tag.
 - Parameters can't use the styles `matrix`, `label`, `spaceDelimited` or `pipeDelimited`, and
   `allowReserved` is ignored. Objects work as query parameters with `style: deepObject`.
 - Clients always send a request body when the operation defines one, even if it's optional.

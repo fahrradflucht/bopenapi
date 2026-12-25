@@ -1,4 +1,4 @@
-/// Turns paths and operations into services, one per tag.
+/// Turns paths and operations into services, one per tag. An operation with several tags is in each of them.
 namespace bopenapi.gen
 
 priv const METHODS: [str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
@@ -463,30 +463,41 @@ priv fn lower_services(doc: yaml.Doc, mut lo: Lower, root: yaml.NodeId, mut serv
         for method in METHODS {
             let .Some(node) = child(doc, path_item.node, method) else { continue }
             let op = Target { node, at: "${path_item.at}/${method}" }
-            let tags = list_at(doc, node, "tags")
-            let tag = if tags.is_empty() { "default" } else { doc.as_str(tags[0]) ?? "default" }
-            if tags.len() > 1 { warn(mut lo, "${op.at}/tags", "the operation is only in the client of its first tag, `${tag}`") }
-            let own = own_server(doc, root, path_item.node, node)
-            let group = "${tag}\n${own}"
-            if !by_tag.contains(group) {
-                by_tag.insert(group.clone(), services.len())
-                let label = ""
-                let server: Option<u64> = .None
-                if !own.is_empty() {
-                    let i = server_at(mut servers, mut labels, own, main_url)
-                    label = servers[i].label.clone()
-                    server = .Some(i)
-                }
-                let name = claim_name(mut lo.names, "${pascal(tag)}${label}Api")
-                services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [], server })
-                op_names.push(new_names())
+            let tags: Vec<str> = []
+            for item in list_at(doc, node, "tags") {
+                let tag = doc.as_str(item) ?? "default"
+                if !tags.contains(tag) { tags.push(tag) }
             }
-            let at_service = by_tag.lookup(group) ?? 0
+            if tags.is_empty() { tags.push("default") }
+            let own = own_server(doc, root, path_item.node, node)
+            let members: Vec<u64> = []
+            for tag in tags {
+                let group = "${tag}\n${own}"
+                if !by_tag.contains(group) {
+                    by_tag.insert(group.clone(), services.len())
+                    let label = ""
+                    let server: Option<u64> = .None
+                    if !own.is_empty() {
+                        let i = server_at(mut servers, mut labels, own, main_url)
+                        label = servers[i].label.clone()
+                        server = .Some(i)
+                    }
+                    let name = claim_name(mut lo.names, "${pascal(tag)}${label}Api")
+                    services.push(Service { tag: tag.clone(), name, doc: tag_doc(doc, root, tag), operations: [], server })
+                    op_names.push(new_names())
+                }
+                members.push(by_tag.lookup(group) ?? 0)
+            }
             let wanted = snake(text_at(doc, node, "operationId") ?? "${method} ${entry.key}")
             if is_keyword(wanted) || TAKEN_OPERATIONS.any(|word| word == wanted) { wanted = "${wanted}_op" }
-            wanted = claim_name(mut op_names[at_service], wanted)
-            if lower_operation(doc, mut lo, entry.key, path_item, op, method, wanted) is .Some(done) {
-                services[at_service].operations.push(done)
+            // Lowered once, so that the clients of all its tags share its types.
+            let first_name = claim_name(mut op_names[members[0]], wanted)
+            if lower_operation(doc, mut lo, entry.key, path_item, op, method, first_name) is .Some(done) {
+                for i in 0..members.len() {
+                    let member = members[i]
+                    let name = if i == 0 { first_name.clone() } else { claim_name(mut op_names[member], wanted) }
+                    services[member].operations.push(Operation { name, ..done.clone() })
+                }
             }
         }
     }

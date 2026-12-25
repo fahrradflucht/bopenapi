@@ -71,7 +71,7 @@ paths:
         '204': { description: Closed. }
   /adoptions:
     get:
-      tags: [adoptions]
+      tags: [adoptions, pets]
       operationId: listAdoptions
       parameters:
         - { name: limit, in: query, schema: { type: integer } }

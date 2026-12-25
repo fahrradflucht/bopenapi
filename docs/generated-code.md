@@ -2,7 +2,8 @@
 
 ## Clients
 
-bopenapi groups operations by tag, and each tag becomes a client struct. Operations with their
+bopenapi groups operations by tag, and each tag becomes a client struct. An operation with
+several tags is in the client of each one. Operations with their
 own server get a separate client and base URL. For example, the
 [Petstore client](../examples/petstore/generated/petstore.api.blood) uses
 `PetsApi { base: BASE_URL }` for pets and `PhotosUploadsApi { base: UPLOADS_BASE_URL }` for uploads.

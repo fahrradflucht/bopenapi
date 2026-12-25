@@ -79,6 +79,12 @@ test "a JSON body is sent as such" {
     assert request.body is .Json(text) && text == std.json.encode(mia())
 }
 
+test "an operation with two tags is in both clients" {
+    let query = ListAdoptionsQuery {}
+    let by_adoptions = AdoptionsApi { base: "http://x" }.list_adoptions_request(query, .Some(2))?
+    assert PetsApi { base: "http://x" }.list_adoptions_request(query, .Some(2))?.url == by_adoptions.url
+}
+
 test "a list that is not exploded is one value" {
     let api = PetsApi { base: "http://x" }
     let request = api.get_pets_request(["a,b", ".."], [.InProgress, .Plus1], ["x", "y"])?
