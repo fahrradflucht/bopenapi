@@ -3,6 +3,8 @@
 Generate typed [Blood](https://github.com/anomalyco/blood) HTTP clients from OpenAPI 3.0
 and 3.1 documents in YAML or JSON.
 
+![An OpenAPI document is wrung out like a towel until Blood drips from it](docs/bopenapi.webp)
+
 ## Install
 
 Download the binary for `macos-arm64`, `linux-x86_64` or `linux-arm64` and put it on your
