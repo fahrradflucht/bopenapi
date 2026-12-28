@@ -400,3 +400,113 @@ test "a layer of your own can fetch and renew a token" {
         assert http.ClientStubCtrl.requests()[1].headers.get("Authorization") == .Some("Bearer t2")
     }
 }
+
+test "clinic convenience calls decode text and succeed without a body" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        http.ClientStubCtrl.on_post("/v1/clinics/7/records", 200, "record #7")
+        http.ClientStubCtrl.on_get("/v1/clinics/7", 204, "")
+        http.ClientStubCtrl.on_delete("/v1/clinics/7", 204, "")
+        let api = ClinicsApi { base: BASE_URL }
+        let form = SendRecordRequest { pet: "Mia", record: FilePart { name: "r", data: [] } }
+        assert api.send_record(.Number(7), form, .Some(true))? == "record #7"
+        api.get_clinic(.Number(7), ["cat", "dog"])?
+        api.close_clinic(.Number(7))?
+        assert http.ClientStubCtrl.requests().len() == 3
+    }
+}
+
+test "pets convenience calls decode JSON responses" {
+    provide { http.Client.Stub(.empty()), http.Call.FromClient } {
+        let pet = r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
+        http.ClientStubCtrl.on_get("/v1/adoptions", 200, r#"["a1"]"#)
+        http.ClientStubCtrl.on_get("/v1/pets", 200, "[${pet}]")
+        http.ClientStubCtrl.on_post("/v1/pets", 201, pet)
+        http.ClientStubCtrl.on_patch("/v1/pets/7", 200, pet)
+        let api = PetsApi { base: BASE_URL }
+        let query = ListAdoptionsQuery {}
+        assert api.list_adoptions(query, .Some(2))? == ["a1"]
+        assert AdoptionsApi { base: BASE_URL }.list_adoptions(query, .None)? == ["a1"]
+        assert api.list_pets("cat", .None, [], .None, .None)? == [mia()]
+        assert api.create_pet(mia(), .None)? == mia()
+        assert api.update_pet("7", PetPatch {})? == mia()
+        // A malformed JSON response fails when the returned body is decoded.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/v1/pets", 200, "not json")
+        let bad = try { let _ = api.list_pets("cat", .None, [], .None, .None)?; false } catch {
+            http.ClientError.Response { .. } => true
+            http.ClientError.Request { .. } => false
+        }
+        assert bad
+    }
+}
+
+test "authenticated staff calls send credentials and decode responses" {
+    provide {
+        http.Client.Stub(.empty()), http.Call.FromClient,
+        Auth.Fixed(Auth.Credentials {
+            session: .Some("s1"),
+            password: .Some(Auth.Basic { username: "Aladdin", password: "open sesame" }),
+        }),
+    } {
+        http.ClientStubCtrl.on_get("/v1/staff/me", 200, "\"Ann\"")
+        http.ClientStubCtrl.on_post("/v1/staff/session", 204, "")
+        let api = StaffApi { base: BASE_URL }
+        assert api.get_me()? == "Ann"
+        api.create_session()?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].headers.get("Cookie") == .Some("sid=s1")
+        assert sent[1].headers.get("Authorization") == .Some("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    }
+}
+
+test "base URLs, path segments and cookies guard against changing the request" {
+    let fragment = try { let _ = PetsApi { base: "http://x#f" }.get_pet_request("7")?; false } catch {
+        http.ClientError.Request { kind, .. } => kind is .InvalidUrl(_)
+        http.ClientError.Response { .. } => false
+    }
+    assert fragment
+    let api = PetsApi { base: "http://x" }
+    assert api.get_pet_request(".")?.url == "http://x/pets/%2E"
+    assert api.get_pet_request("..")?.url == "http://x/pets/%2E%2E"
+    assert api.get_pets_request([], [], [])?.url == "http://x/pets/several/"
+    provide { Auth.Fixed(Auth.Credentials { session: .Some("a;b") }) } {
+        let cookie = try { let _ = StaffApi { base: "http://x" }.get_me_request()?; false } catch {
+            http.ClientError.Request { kind: .InvalidHeader(http.InvalidHeader.BadValueByte { name, byte, .. }) } =>
+                name == "Cookie" && byte == ';'
+            http.ClientError.Request { .. } => false
+            http.ClientError.Response { .. } => false
+        }
+        assert cookie
+    }
+}
+
+test "generated enums convert to and from their wire values" {
+    assert Status.from_wire("available") == .Available
+    assert Status.from_wire("-1") == .Minus1
+    assert Status.to_wire(.Other) == "other"
+    assert Status.from_param("in-progress")? == .InProgress
+    assert ShapeCircleKind.to_wire(.Circle) == "circle"
+    assert ShapeCircleKind.from_wire("triangle") == .Unrecognized("triangle")
+    assert ShapeSquareKind.to_wire(.Square) == "square"
+    assert UploadPhotoContentType.from_wire("image/webp") == .Unrecognized("image/webp")
+    assert UploadPhotoContentType.from_param("image/png")? == .ImagePng
+    assert NumberParam.from_param("1.5")? == NumberParam { value: 1.5 }
+    assert "${ClinicId.Number(7)}" == "7"
+    assert "${TextOrCount.Text("x")}" == "\"x\""
+}
+
+test "generated unions decode their remaining variants and renamed fields" {
+    assert std.json.decode<Pet>(r#"{"name":"Rex","petType":"dog","breed":"pug"}"#)?
+        == .Dog(Dog { name: "Rex", breed: .Some("pug") })
+    let animal = std.json.decode<Animal>(r#"{"name":"Mia","petType":"cat","status":"available","$meta":{"a":"b"}}"#)?
+    assert animal.status == .Some(.Available)
+    let expected_meta = std.Map.new<str, str>()
+    expected_meta.insert("a", "b")
+    assert animal.meta == .Some(expected_meta)
+    assert std.json.decode<Shape>(r#"{"kind":"circle","radius":2.0}"#)? == .Circle(ShapeCircle { radius: 2.0 })
+    assert std.json.decode<ClinicId>("7")? == .Number(7)
+    assert std.json.encode(ClinicId.Text("st. paul")) == "\"st. paul\""
+    assert std.json.decode<Payment>(r#"{"id":"p2","state":"settled","method":"card","card":"4242"}"#)?
+        == Payment.Card(PaymentCard { id: "p2", state: .Settled, card: "4242" })
+}
