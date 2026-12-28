@@ -7,9 +7,10 @@ priv fn run_on(body: str, skip: bool) -> Generated {
     generate("t.yaml", "${HEAD}${body}", Options { namespace_name: "t", skip_unsupported: skip })
 }
 
-/// The generated source; fails the test if generation was refused.
+/// The generated source; prints the diagnostics before failing if generation was refused.
 priv fn source_of(body: str) -> str {
     let made = run_on(body, false)
+    if made.source.is_none() { dbg(messages(made.clone())) }
     assert made.source.is_some()
     made.source ?? ""
 }
@@ -669,27 +670,33 @@ components:
     assert !source.contains("fn original()")
 }
 
-test "invalid paths, undeclared path parameters and HEAD responses are handled" {
+test "invalid paths and undeclared path parameters are refused" {
     for path in ["a", "/a b", "/a?x=1", "/a#f", "/a}", "/a{"] {
         let made = run_on("paths:\n  '${path}':\n    get: { operationId: a, responses: { '204': { description: d } } }\n", false)
         assert made.source.is_none()
     }
     let missing = run_on(get_op("/a/{id}", "operationId: a, responses: { '204': { description: d } }"), false)
     assert messages(missing).contains("`id` is not declared")
+}
+
+test "a HEAD call returns nothing even with a JSON response" {
     let head = source_of("paths:\n  /a:\n    head: { operationId: a, responses: { '200': { description: d, content: { application/json: { schema: { type: string } } } } } }\n")
     assert head.contains("pub fn DefaultApi.a(api: DefaultApi) needs")
 }
 
-test "redirects and undocumented success are reported, not decoded" {
+test "a redirect returns the raw response" {
     let redirect = source_of(get_op("/a", "operationId: a, responses: { '302': { description: d } }"))
     assert redirect.contains("pub fn DefaultApi.a(api: DefaultApi) -> http.ClientResponse needs")
+}
+
+test "undocumented success warns and returns nothing" {
     let none = run_on(get_op("/a", "operationId: a, responses: { '404': { description: d } }"), false)
     assert messages(none).contains("no successful response is documented")
     assert none.source is .Some(source) && source.contains("pub fn DefaultApi.a(api: DefaultApi) needs")
 }
 
-test "scalar types and integer formats map to their Blood types" {
-    let source = source_of(schemas("""
+test "scalar types, integer formats and unknown types" {
+    let made = run_on(schemas("""
     A:
       type: object
       properties:
@@ -700,7 +707,9 @@ test "scalar types and integer formats map to their Blood types" {
         u64: { type: integer, format: uint64 }
         weird: { type: nonsense }
         empty: {}
-"""))
+"""), false)
+    assert messages(made).contains("the type `nonsense` is unknown")
+    let .Some(source) = made.source else { assert false; return }
     assert source.contains("pub flag: Option<bool> = .None,")
     assert source.contains("pub real: Option<f64> = .None,")
     assert source.contains("pub small: Option<i32> = .None,")
@@ -720,6 +729,8 @@ paths:
     parameters:
       - { $$ref: '#/components/parameters/tenant' }
       - { name: Accept, in: header, schema: { type: string } }
+      - { name: Authorization, in: header, schema: { type: string } }
+      - { name: Content-Type, in: header, schema: { type: string } }
     get:
       operationId: a
       parameters:
@@ -729,9 +740,10 @@ paths:
 """)
     assert source.contains("pub fn DefaultApi.a(\n    api: DefaultApi,\n    id: u64,\n    x_tenant: Option<str>,\n    sid: Option<str>,\n) needs")
     assert source.contains("if sid is .Some(value) { add_cookie(mut request, \"sid\", value)? }")
+    assert !source.contains("\"Authorization\"") && !source.contains("\"Content-Type\"")
 }
 
-test "unsupported security schemes warn, and optional or combined requirements are documented" {
+test "invalid security schemes warn, and requirements are documented" {
     let made = run_on("""
 components:
   securitySchemes:
@@ -746,23 +758,12 @@ paths:
   /a:
     get: { operationId: a, responses: { '204': { description: d } } }
 """, false)
-    assert made.source.is_some()
-    let said = messages(made)
+    let said = messages(made.clone())
     assert said.contains("#/components/securitySchemes/nameless: clients don't send `nameless`, because it has no `name`")
     assert said.contains("#/components/securitySchemes/cert: clients don't send `cert`, because a client certificate belongs to the connection")
     assert said.contains("#/components/securitySchemes/wrong: clients don't send `wrong`, because a key can't be in `path`")
     assert said.contains("#/components/securitySchemes/unknown: clients don't send `unknown`, because its type `mystery` is not supported")
     assert !said.contains("no operation asks for `oidc`")
-
-    let source = source_of("""
-components:
-  securitySchemes:
-    oidc: { type: openIdConnect, openIdConnectUrl: 'https://x/.well-known' }
-    both: { type: apiKey, in: header, name: X-Both }
-security: [ { oidc: [], both: [] }, {} ]
-paths:
-  /a:
-    get: { operationId: a, responses: { '204': { description: d } } }
-""")
+    let .Some(source) = made.source else { assert false; return }
     assert source.contains("/// Credentials: `oidc` and `both`, or none.")
 }
