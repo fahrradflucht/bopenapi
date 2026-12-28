@@ -54,8 +54,61 @@ test "bad arguments explain themselves" {
     provide { std.sys.MemFs } {
         assert run([]).code == 2
         assert run(["--help"]).code == 0
+        assert run(["-h"]).code == 0
+        assert run(["nope", "t.yaml"]).stderr.contains("unknown command `nope`")
+        assert run(["generate", "--wat", "t.yaml"]).stderr.contains("unknown option `--wat`")
+        assert run(["generate", "--out"]).stderr.contains("--out needs a value")
+        assert run(["generate", "--out", "out", "--namespace"]).stderr.contains("--namespace needs a value")
+        assert run(["generate", "--out", "out", "a.yaml", "b.yaml"]).stderr.contains("expected one SPEC")
         assert run(["generate", "t.yaml"]).stderr.contains("missing --out")
         assert run(["generate", "--out", "out", "--namespace", "Not Ok", "t.yaml"]).stderr.contains("can't be a namespace")
         assert on("generate", "gone.yaml").stderr.contains("can't read `gone.yaml`")
+    }
+}
+
+test "--skip-unsupported leaves out operations the generator can't express" {
+    provide { std.sys.MemFs } {
+        let bad = "get: { operationId: bad, parameters: [ { name: x, in: header, required: true, schema: { type: object } } ], responses: { '204': { description: d } } }"
+        std.sys.write_text("t.yaml", "openapi: 3.0.0\ninfo: { title: T, version: '1' }\npaths:\n  /a:\n    ${bad}\n")?
+        assert on("generate", "t.yaml").code == 2
+        let skipped = run(["generate", "--skip-unsupported", "--out", "out", "t.yaml"])
+        assert skipped.code == 0
+        assert skipped.stderr.contains("the parameter `x` is required")
+        assert !(std.sys.Fs.read_text("out/t.api.blood")?).contains("DefaultApi.bad(")
+    }
+}
+
+test "a custom namespace chooses the output file name" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", SPEC)?
+        assert run(["generate", "--out", "out", "--namespace", "my.api", "t.yaml"]).code == 0
+        assert (std.sys.Fs.read_text("out/my.api.api.blood")?).contains("namespace my.api")
+        assert (std.sys.Fs.read_text("out/bopenapi.manifest")?).contains("my.api.api.blood")
+        assert run(["check", "--out", "out", "--namespace", "my.api", "t.yaml"]).code == 0
+    }
+}
+
+test "a foreign manifest is never overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", SPEC)?
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.write_text("out/bopenapi.manifest", "not ours\n")?
+        let outcome = on("generate", "t.yaml")
+        assert outcome.code == 2
+        assert outcome.stderr.contains("bopenapi.manifest") && outcome.stderr.contains("left alone")
+        assert std.sys.Fs.read_text("out/bopenapi.manifest")? == "not ours\n"
+        assert !std.sys.Fs.exists("out/t.api.blood")?
+    }
+}
+
+test "check notices an outdated manifest" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("t.yaml", SPEC)?
+        assert on("generate", "t.yaml").code == 0
+        std.sys.write_text("out/bopenapi.manifest", "edited\n")?
+        let checked = on("check", "t.yaml")
+        assert checked.code == 1
+        assert checked.stdout.contains("outdated: out/bopenapi.manifest")
+        assert !checked.stdout.contains("outdated: out/t.api.blood")
     }
 }
