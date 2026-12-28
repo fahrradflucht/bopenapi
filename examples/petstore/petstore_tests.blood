@@ -11,7 +11,9 @@ test "a union decodes by its discriminator" {
 }
 
 test "a union encodes its discriminator without being told" {
-    assert std.json.encode(mia()) == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
+    let text = r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
+    assert std.json.encode(mia()) == text
+    assert "${mia()}" == text
 }
 
 test "an unknown union member survives a round trip" {
@@ -20,6 +22,7 @@ test "an unknown union member survives a round trip" {
     assert std.json.encode(emu) == r#"{"petType":"emu","legs":2}"#
     let odd = std.json.decode<Pet>(r#"{"petType":5}"#)?
     assert odd is .Unrecognized(_)
+    assert std.json.encode(odd) == r#"{"petType":5}"#
 }
 
 test "a union in allOf has the shared properties in every member" {
@@ -76,12 +79,13 @@ test "a header value can't start another header" {
 test "a JSON body is sent as such" {
     let request = PetsApi { base: "http://x" }.create_pet_request(mia(), .None)?
     assert request.method == .Post
-    assert request.body is .Json(text) && text == std.json.encode(mia())
+    assert request.body is .Json(text) && text == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
 }
 
 test "an operation with two tags is in both clients" {
     let query = ListAdoptionsQuery {}
     let by_adoptions = AdoptionsApi { base: "http://x" }.list_adoptions_request(query, .Some(2))?
+    assert by_adoptions.url == "http://x/adoptions?limit=2"
     assert PetsApi { base: "http://x" }.list_adoptions_request(query, .Some(2))?.url == by_adoptions.url
 }
 
@@ -123,7 +127,7 @@ test "the response limit can be raised" {
         }
         assert refused
         let api = PhotosUploadsApi { base: "http://x", max_response_bytes: 16 * 1024 * 1024 }
-        assert api.upload_photo("mia", .ImagePng, [])?.len() == photo.len()
+        assert api.upload_photo("mia", .ImagePng, [])? == std.bytes.of_str(photo)
     }
 }
 
@@ -179,8 +183,8 @@ test "a bare JSON string response is decoded, not passed through" {
 test "error bodies and undecoded responses are reachable" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_get("/v1/pets/9", 404, r#"{"code":4,"message":"gone"}"#)
-        http.ClientStubCtrl.on_post("/v1/jobs/4:cancel", 202, "")
-        http.ClientStubCtrl.on_delete("/v1/pets/9", 204, "")
+        http.ClientStubCtrl.on_post("/v1/jobs/4:cancel", 500, "still running")
+        http.ClientStubCtrl.on_delete("/v1/pets/9", 404, "")
         let got = try { let _ = PetsApi { base: BASE_URL }.get_pet("9")?; "" } catch {
             http.ClientError.Response { status, body, .. } => {
                 let error = std.json.decode_bytes<Error>(body) ?? Error { code: 0, message: "unreadable" }
@@ -189,13 +193,15 @@ test "error bodies and undecoded responses are reachable" {
             http.ClientError.Request { kind, .. } => "${kind}"
         }
         assert got == "404 gone"
-        assert DefaultApi { base: BASE_URL }.post_jobs_id_cancel(4)?.status == 202
-        PetsApi { base: BASE_URL }.delete_pet("9")?
+        let raw = DefaultApi { base: BASE_URL }.post_jobs_id_cancel(4)?
+        assert raw.status == 500
+        assert raw.body == std.bytes.of_str("still running")
+        let deleted = try { let _ = PetsApi { base: BASE_URL }.delete_pet("9")?; 0 } catch {
+            http.ClientError.Response { status, .. } => status
+            http.ClientError.Request { .. } => 0
+        }
+        assert deleted == 404
     }
-}
-
-test "a union shows as its JSON" {
-    assert "${mia()}" == r#"{"name":"Mia","petType":"cat","livesLeft":9}"#
 }
 
 test "a form writes brackets, repeated keys or JSON, as each property asks" {
@@ -230,6 +236,10 @@ test "the client posts a form" {
     provide { http.Client.Stub(.empty()), http.Call.FromClient } {
         http.ClientStubCtrl.on_post("/v1/adoptions", 204, "")
         AdoptionsApi { base: BASE_URL }.create_adoption(CreateAdoptionRequest { pet: "7" })?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].url == "https://eu.petstore.example/v1/adoptions"
+        assert sent[0].body is .Text(text) && text == "pet=7"
     }
 }
 
@@ -330,7 +340,9 @@ test "a layer of the HTTP client can authenticate instead" {
     provide { http.Client.Stub(.empty()), http.Client.Bearer("mine"), http.Call.FromClient, Auth.Fixed(Auth.Credentials {}) } {
         http.ClientStubCtrl.on_get("/staff", 200, "[]")
         assert StaffApi { base: "http://x" }.list_staff(.None)?.is_empty()
-        assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .Some("Bearer mine")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].headers.get("Authorization") == .Some("Bearer mine")
     }
 }
 
@@ -375,7 +387,9 @@ test "a layer of your own can fetch and renew a token" {
         let _ = api.list_staff(.None)?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 3
+        assert sent[0].url == "https://login.petstore.example/token"
         assert sent[0].body is .Text(form) && form == "grant_type=client_credentials&client_id=id&client_secret=s%26t"
+        assert sent[1].headers.get("Authorization") == .Some("Bearer t1")
         assert sent[2].headers.get("Authorization") == .Some("Bearer t1")
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.clear_requests()
