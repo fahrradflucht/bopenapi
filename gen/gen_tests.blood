@@ -10,7 +10,7 @@ priv fn run_on(body: str, skip: bool) -> Generated {
 /// The generated source; prints the diagnostics before failing if generation was refused.
 priv fn source_of(body: str) -> str {
     let made = run_on(body, false)
-    if made.source.is_none() { dbg(messages(made.clone())) }
+    if made.source.is_none() { dbg(messages(made)) }
     assert made.source.is_some()
     made.source ?? ""
 }
@@ -758,7 +758,7 @@ paths:
   /a:
     get: { operationId: a, responses: { '204': { description: d } } }
 """, false)
-    let said = messages(made.clone())
+    let said = messages(made)
     assert said.contains("#/components/securitySchemes/nameless: clients don't send `nameless`, because it has no `name`")
     assert said.contains("#/components/securitySchemes/cert: clients don't send `cert`, because a client certificate belongs to the connection")
     assert said.contains("#/components/securitySchemes/wrong: clients don't send `wrong`, because a key can't be in `path`")
