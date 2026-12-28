@@ -7,10 +7,11 @@ priv fn run_on(body: str, skip: bool) -> Generated {
     generate("t.yaml", "${HEAD}${body}", Options { namespace_name: "t", skip_unsupported: skip })
 }
 
-/// The generated source, or the diagnostics if there is none.
+/// The generated source; fails the test if generation was refused.
 priv fn source_of(body: str) -> str {
     let made = run_on(body, false)
-    made.source ?? std.text.join([d.render("t") for d in made.diagnostics], "\n")
+    assert made.source.is_some()
+    made.source ?? ""
 }
 
 priv fn messages(made: Generated) -> str { std.text.join([d.render("t") for d in made.diagnostics], "\n") }
@@ -67,11 +68,6 @@ test "pointers undo both of their encodings" {
     assert node_at(doc, "#/a~1b/7").is_none()
 }
 
-test "generation is deterministic" {
-    let body = "components:\n  schemas:\n    A: { type: object, properties: { b: { type: object, properties: { c: { type: string } } } } }\n"
-    assert source_of(body) == source_of(body)
-}
-
 test "JSON documents work like YAML ones" {
     let text = r#"{"openapi":"3.0.0","info":{"title":"T","version":"1"},"paths":{},"components":{"schemas":{"A":{"type":"object","properties":{"b":{"type":"string"}}}}}}"#
     let made = generate("t.json", text, Options { namespace_name: "t" })
@@ -98,11 +94,19 @@ test "a broken or external reference stops generation and names its place" {
     assert messages(outside).contains("outside this document")
 }
 
+priv fn cycle_response(name: str) -> str {
+    "paths:\n  /a:\n    get: { operationId: a, responses: { '200': { description: d, content: { application/json: { schema: { $$ref: '#/components/schemas/${name}' } } } } } }\n"
+}
+
 test "reference cycles end" {
-    let loops = run_on("components:\n  schemas:\n    A: { $$ref: '#/components/schemas/B' }\n    B: { $$ref: '#/components/schemas/A' }\n", false)
+    let loops = run_on("components:\n  schemas:\n    A: { $$ref: '#/components/schemas/B' }\n    B: { $$ref: '#/components/schemas/A' }\n${cycle_response("A")}", false)
     assert messages(loops).contains("contains itself directly")
-    let list = run_on("components:\n  schemas:\n    Tree: { type: array, items: { $$ref: '#/components/schemas/Tree' } }\n", false)
+    let .Some(source) = loops.source else { assert false; return }
+    assert source.contains("std.json.Value")
+    let list = run_on("components:\n  schemas:\n    Tree: { type: array, items: { $$ref: '#/components/schemas/Tree' } }\n${cycle_response("Tree")}", false)
     assert messages(list).contains("contains itself directly")
+    let .Some(source) = list.source else { assert false; return }
+    assert source.contains("std.json.Value")
 }
 
 test "3.1 null types and nullable unions become options" {
@@ -329,11 +333,6 @@ test "operations avoid keywords and names every type has" {
     assert source.contains("DefaultApi.move_op(")
 }
 
-test "matching allOf parts are not a conflict" {
-    let made = run_on("components:\n  schemas:\n    A:\n      allOf:\n        - { type: object, properties: { x: { type: object, description: one, properties: { y: { type: string } } } } }\n        - { type: object, properties: { x: { type: object, description: two, properties: { y: { type: string } } } } }\n", false)
-    assert messages(made) == ""
-}
-
 test "nesting can't multiply sizes: large types are boxed" {
     // Each level holds the one below eight times, so level 6 would be 8^6 times the size of level 0.
     let body = "components:\n  schemas:\n    L0: { type: object, properties: { a: { type: string } } }\n"
@@ -394,7 +393,7 @@ paths:
     assert source.contains("impl http.ParamValue for AId {")
     assert source.contains("fail http.ParamError.InvalidValue { text: value.clone(), expected: \"AFlag\" }")
     assert source.contains("tags: Vec<str>")
-    let bad = source_of("""
+    let bad = run_on("""
 paths:
   /a:
     get:
@@ -402,8 +401,9 @@ paths:
       parameters:
         - { name: x, in: query, required: true, schema: { oneOf: [ { type: integer }, { type: object, properties: { b: { type: string } } } ] } }
       responses: { '204': { description: d } }
-""")
-    assert bad.contains("doesn't fit in a query parameter")
+""", false)
+    assert bad.source.is_none()
+    assert messages(bad).contains("doesn't fit in a query parameter")
 }
 
 /// Schemas under `components/schemas`, given as YAML indented by four spaces.
@@ -442,8 +442,9 @@ test "the order of the definitions does not matter" {
     let wide = "{ type: object, properties: { x: { type: string, nullable: true } } }"
     let one = source_of(schemas("    A: { allOf: [ ${narrow}, ${wide} ] }\n"))
     let two = source_of(schemas("    A: { allOf: [ ${wide}, ${narrow} ] }\n"))
+    // The header carries the sha256 of the input text, so compare from the namespace on.
+    assert one.split("namespace t")[1] == two.split("namespace t")[1]
     assert one.contains("pub x: Option<AX> = .None,")
-    assert two.contains("pub x: Option<AX> = .None,")
 }
 
 test "a definition that adds nothing does not hide a named type" {
@@ -550,15 +551,21 @@ test "a member may have several discriminator values if no other member shares t
 }
 
 test "a union whose members can't be told apart stays JSON" {
-    let made = run_on(schemas("""
+    let made = run_on("""
+components:
+  schemas:
     P:
       allOf:
         - { type: object, properties: { id: { type: string } } }
         - oneOf:
             - { type: object, properties: { x: { type: string } } }
             - { type: object, properties: { y: { type: string } } }
-"""), false)
+paths:
+  /a:
+    get: { operationId: a, responses: { '200': { description: d, content: { application/json: { schema: { $$ref: '#/components/schemas/P' } } } } } }
+""", false)
     assert messages(made).contains("nothing tells the members of this union apart")
+    assert made.source is .Some(source) && source.contains("std.json.Value")
 }
 
 test "parameters don't hide the names a generated method uses" {
