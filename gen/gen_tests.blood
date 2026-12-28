@@ -668,3 +668,101 @@ components:
     assert source.contains("pub struct Auth2 {")
     assert !source.contains("fn original()")
 }
+
+test "invalid paths, undeclared path parameters and HEAD responses are handled" {
+    for path in ["a", "/a b", "/a?x=1", "/a#f", "/a}", "/a{"] {
+        let made = run_on("paths:\n  '${path}':\n    get: { operationId: a, responses: { '204': { description: d } } }\n", false)
+        assert made.source.is_none()
+    }
+    let missing = run_on(get_op("/a/{id}", "operationId: a, responses: { '204': { description: d } }"), false)
+    assert messages(missing).contains("`id` is not declared")
+    let head = source_of("paths:\n  /a:\n    head: { operationId: a, responses: { '200': { description: d, content: { application/json: { schema: { type: string } } } } } }\n")
+    assert head.contains("pub fn DefaultApi.a(api: DefaultApi) needs")
+}
+
+test "redirects and undocumented success are reported, not decoded" {
+    let redirect = source_of(get_op("/a", "operationId: a, responses: { '302': { description: d } }"))
+    assert redirect.contains("pub fn DefaultApi.a(api: DefaultApi) -> http.ClientResponse needs")
+    let none = run_on(get_op("/a", "operationId: a, responses: { '404': { description: d } }"), false)
+    assert messages(none).contains("no successful response is documented")
+    assert none.source is .Some(source) && source.contains("pub fn DefaultApi.a(api: DefaultApi) needs")
+}
+
+test "scalar types and integer formats map to their Blood types" {
+    let source = source_of(schemas("""
+    A:
+      type: object
+      properties:
+        flag: { type: boolean }
+        real: { type: number }
+        small: { type: integer, format: int32 }
+        u32: { type: integer, format: uint32 }
+        u64: { type: integer, format: uint64 }
+        weird: { type: nonsense }
+        empty: {}
+"""))
+    assert source.contains("pub flag: Option<bool> = .None,")
+    assert source.contains("pub real: Option<f64> = .None,")
+    assert source.contains("pub small: Option<i32> = .None,")
+    assert source.contains("pub u32: Option<u32> = .None,")
+    assert source.contains("pub u64: Option<u64> = .None,")
+    assert source.contains("pub weird: Option<std.json.Value> = .None,")
+    assert source.contains("pub empty: Option<std.json.Value> = .None,")
+}
+
+test "parameters come from components, path level or cookies, and ignored headers are dropped" {
+    let source = source_of("""
+components:
+  parameters:
+    tenant: { name: X-Tenant, in: header, schema: { type: string } }
+paths:
+  /a/{id}:
+    parameters:
+      - { $$ref: '#/components/parameters/tenant' }
+      - { name: Accept, in: header, schema: { type: string } }
+    get:
+      operationId: a
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: uint64 } }
+        - { name: sid, in: cookie, schema: { type: string } }
+      responses: { '204': { description: d } }
+""")
+    assert source.contains("pub fn DefaultApi.a(\n    api: DefaultApi,\n    id: u64,\n    x_tenant: Option<str>,\n    sid: Option<str>,\n) needs")
+    assert source.contains("if sid is .Some(value) { add_cookie(mut request, \"sid\", value)? }")
+}
+
+test "unsupported security schemes warn, and optional or combined requirements are documented" {
+    let made = run_on("""
+components:
+  securitySchemes:
+    oidc: { type: openIdConnect, openIdConnectUrl: 'https://x/.well-known' }
+    both: { type: apiKey, in: header, name: X-Both }
+    nameless: { type: apiKey, in: header }
+    cert: { type: mutualTLS }
+    wrong: { type: apiKey, in: path, name: key }
+    unknown: { type: mystery }
+security: [ { oidc: [], both: [] }, {} ]
+paths:
+  /a:
+    get: { operationId: a, responses: { '204': { description: d } } }
+""", false)
+    assert made.source.is_some()
+    let said = messages(made)
+    assert said.contains("#/components/securitySchemes/nameless: clients don't send `nameless`, because it has no `name`")
+    assert said.contains("#/components/securitySchemes/cert: clients don't send `cert`, because a client certificate belongs to the connection")
+    assert said.contains("#/components/securitySchemes/wrong: clients don't send `wrong`, because a key can't be in `path`")
+    assert said.contains("#/components/securitySchemes/unknown: clients don't send `unknown`, because its type `mystery` is not supported")
+    assert !said.contains("no operation asks for `oidc`")
+
+    let source = source_of("""
+components:
+  securitySchemes:
+    oidc: { type: openIdConnect, openIdConnectUrl: 'https://x/.well-known' }
+    both: { type: apiKey, in: header, name: X-Both }
+security: [ { oidc: [], both: [] }, {} ]
+paths:
+  /a:
+    get: { operationId: a, responses: { '204': { description: d } } }
+""")
+    assert source.contains("/// Credentials: `oidc` and `both`, or none.")
+}
