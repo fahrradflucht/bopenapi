@@ -17,7 +17,7 @@ curl -fsSL https://github.com/fahrradflucht/bopenapi/releases/latest/download/bo
 The binaries need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12) and, on
 x86-64, a CPU with AVX2.
 
-Or build it from the repository root with Blood 0.0.25 and Clang 16 or newer.
+Or build it from the repository root with Blood 0.0.26 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -90,7 +90,7 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   other HTTP schemes, such as `digest`, or `mutualTLS`.
 - Clients buffer uploads in memory. They refuse responses over 8 MiB unless you raise
   `max_response_bytes`.
-- Blood 0.0.25 refuses very deeply nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
+- Blood 0.0.26 refuses very deeply nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
   [Lazy objects](docs/generated-code.md#lazy-objects) avoid that in the common case, where fields hold
   either an ID or the full object. Large APIs with loops through other fields can still hit it.
 
