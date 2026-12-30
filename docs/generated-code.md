@@ -36,7 +36,7 @@ Such a layer only fills in a header that the request doesn't have yet:
 
 ```blood
 provide {
-    http.Client.Host, http.Client.DefaultHeader("Authorization", "Token ${token}"),
+    tls.Unaudited, http.Client.Host, http.Client.DefaultHeader("Authorization", "Token ${token}"),
     http.Call.FromClient, petstore.Auth.Fixed(petstore.Auth.Credentials {}),
 } { .. }
 ```

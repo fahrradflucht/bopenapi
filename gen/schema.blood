@@ -96,8 +96,9 @@ priv fn choices_of(doc: Document, node: yaml.NodeId) -> Vec<yaml.NodeId> {
 priv fn all_text(doc: Document, values: Vec<yaml.NodeId>) -> bool {
     for value in values {
         if !(doc.tree.kind(value) is .Scalar) { return false }
-        if doc.tree.scalar_style(value) is .Plain
-            && (doc.tree.as_bool(value).is_some() || doc.tree.as_f64(value).is_some()) { return false }
+        if doc.tree.scalar_style(value) is .Plain && (doc.tree.as_bool(value).is_some()
+            || doc.tree.as_i64(value).is_some() || doc.tree.as_u64(value).is_some()
+            || doc.tree.as_f64(value).is_some()) { return false }
     }
     true
 }

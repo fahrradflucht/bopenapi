@@ -17,7 +17,7 @@ curl -fsSL https://github.com/fahrradflucht/bopenapi/releases/latest/download/bo
 The binaries need macOS 15, or Linux with glibc 2.34 (Ubuntu 22.04, Debian 12) and, on
 x86-64, a CPU with AVX2.
 
-Or build it from the repository root with Blood 0.0.26 and Clang 16 or newer.
+Or build it from the repository root with Blood 0.0.27 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -26,11 +26,12 @@ blood build bopenapi.main -o bopenapi
 
 ## Generate a client
 
-From your Blood package, add the HTTP dependency and generate a client for
+From your Blood package, add the HTTP and TLS dependencies and generate a client for
 [`petstore.yaml`](examples/petstore/petstore.yaml).
 
 ```sh
 blood pkg add http
+blood pkg add tls
 bopenapi generate --out generated petstore.yaml
 ```
 
@@ -38,11 +39,13 @@ Each OpenAPI tag becomes a client with one method per operation. For example, th
 gives you `PetsApi`.
 
 ```blood
-provide { http.Client.Host, http.Call.FromClient } {
+provide { tls.Unaudited, http.Client.Host, http.Call.FromClient } {
     let api = petstore.PetsApi { base: petstore.BASE_URL }
     let pet = api.get_pet("7")?
 }
 ```
+
+`tls.Unaudited` is Blood's own TLS implementation, which hasn't been audited yet.
 
 See the [generated client](examples/petstore/generated/petstore.api.blood) and
 [tests](examples/petstore/petstore_tests.blood) for calls against a stubbed HTTP client.
@@ -54,7 +57,7 @@ service `Auth`, which has one function per security scheme. Provide the ones you
 
 ```blood
 let auth = petstore.Auth.Credentials { badge: .Some(token) }
-provide { http.Client.Host, http.Call.FromClient, petstore.Auth.Fixed(auth) } {
+provide { tls.Unaudited, http.Client.Host, http.Call.FromClient, petstore.Auth.Fixed(auth) } {
     let names = petstore.StaffApi { base: petstore.BASE_URL }.list_staff(.None)?
 }
 ```
@@ -90,7 +93,7 @@ are missing, outdated, or stale. Both commands exit with `2` on errors.
   other HTTP schemes, such as `digest`, or `mutualTLS`.
 - Clients buffer uploads in memory. They refuse responses over 8 MiB unless you raise
   `max_response_bytes`.
-- Blood 0.0.26 refuses very deeply nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
+- Blood 0.0.27 refuses very deeply nested types ([#2264](https://github.com/anomalyco/blood/issues/2264)).
   [Lazy objects](docs/generated-code.md#lazy-objects) avoid that in the common case, where fields hold
   either an ID or the full object. Large APIs with loops through other fields can still hit it.
 

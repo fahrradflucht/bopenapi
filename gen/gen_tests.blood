@@ -532,12 +532,14 @@ test "a union of strings is a string, or one enum if all values are listed" {
       properties:
         a: { anyOf: [ { type: string }, { type: string, enum: [''] } ] }
         b: { oneOf: [ { type: string, enum: [x, y] }, { type: string, enum: [y, z] } ] }
+        c: { anyOf: [ { type: string }, { enum: [1, -2] } ] }
 """), false)
-    assert messages(made) == ""
+    assert messages(made).contains("/P/properties/c: nothing tells the members of this union apart")
     let .Some(source) = made.source else { fail std.NotFound {} }
     assert source.contains("pub a: Option<str> = .None,")
     assert source.contains("pub b: Option<PB> = .None,")
     assert source.contains("    X,\n    Y,\n    Z,\n")
+    assert source.contains("pub c: Option<std.json.Value> = .None,")
 }
 
 test "a member may have several discriminator values if no other member shares them" {
