@@ -21,9 +21,8 @@ priv fn failed(sha: str, message: str) -> Generated {
 }
 
 priv fn parse_document(text: str) -> Document fails { yaml.Error } {
-    let tree = yaml.parse_with(text, yaml.Options {
-        max_depth: 512, max_nodes: 50_000_000, max_decoded_bytes: 1_000_000_000,
-        allow_duplicate_keys: false, ..yaml.Options.default()
+    let tree = yaml.Doc.parse(text, yaml.Options {
+        max_depth: 512, max_nodes: 50_000_000, max_decoded_bytes: 1_000_000_000, allow_duplicate_keys: false,
     })?
     with_components(move tree)
 }
