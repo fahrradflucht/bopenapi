@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 step() { printf '==> %s\n' "$*"; }
 timed() { local start=$SECONDS; "$@"; printf '    (%ss)\n' "$((SECONDS - start))"; }
 
-# Blood compiles and links programs, including tests, with Clang 16+ and lld.
+# Blood compiles and links programs, including tests, with Clang 16+ (18+ on arm64) and lld.
 install_clang() {
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends clang lld
